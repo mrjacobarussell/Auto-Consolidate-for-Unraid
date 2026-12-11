@@ -13,12 +13,9 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/mrjacobarussell)
 
 
-![image](https://github.com/mejacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
+![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
- # 💾 consld8-auto: UnRAID Share Consolidation Script (v3.0.0)
-Fixed errors caused by folders with spaces "The Doors" etc
-
- # 💾 consld8-auto: UnRAID Share Consolidation Script (v2.0.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.0.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -33,11 +30,13 @@ In an unRAID environment, user shares often become fragmented, with different pa
 ### Key Features
 
 * **Dual Operation Modes:** Run in **Interactive Mode** for manual control, or **Automatic Mode** for fully optimized consolidation planning.
-* **Fully Automated Cron/Scheduler Support (New in v2.0.0):** Use the new `-L <path>` flag alongside `-a` to bypass all interactive prompts (Share Selection, Safety Margin, Verbosity), making it perfect for scheduling via the User Scripts plugin or cron.
+* **Fully Automated Cron/Scheduler Support:** Use `-L <path>` (or just a trailing positional path) alongside `-a` to bypass all interactive prompts (Share Selection, Safety Margin, Verbosity), making it perfect for scheduling via the User Scripts plugin or cron.
 * **Intelligent Planning (Auto Mode):** The script scans fragmented folders and selects the optimal destination disk based on a tiered priority system:
     1.  **Safety Margin:** Must meet a configurable minimum free space (default 200 GB) after the move.
     2.  **Existing Files:** Prioritizes moving to the disk that **already holds the largest fragment** for that specific folder, reducing I/O and increasing the likelihood of successful spin-down.
     3.  **Free Space:** Uses available free space as a tie-breaker.
+* **Interactive multi-select:** Toggle folders one at a time, or enter a range/list in one go (`1-6`, `1,3,5`, mixed `1-3,6`) instead of a redraw per selection.
+* **Pushover & email reports (New in v4.0.0):** Run `-C` once to configure Pushover push notifications and/or an email recipient. Use `-p` / `-m` on future runs to get a report of every folder moved + destination disk, plus free space before/after, per disk.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
@@ -55,25 +54,34 @@ This script is written in **Bash** and requires standard Linux tools available o
 * `awk`
 * `rsync`
 * `numfmt` (standard utility for human-readable size formatting)
+* `curl` (only needed for `-p` Pushover reports)
+* `mail`/`mailx` (only needed for `-m` email reports — not installed by default on unRAID)
 
 ### Installation
 
 1.  **SSH into your unRAID server.**
 2.  **Download the script:**
 
-      ```bash
-    wget [https://raw.githubusercontent.com/mejacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v3.sh](https://raw.githubusercontent.com/mejacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v3.sh)
-    # Note: Ensure you download the latest version, or rename the file after download.
+    ```bash
+    wget https://raw.githubusercontent.com/mrjacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v4.sh
+    # Note: Always check this repo for the latest version number before downloading.
     ```
-
 
 3.  **Make the script executable:**
 
     ```bash
-    chmod +x consld8-2.0.0.sh
+    chmod +x consld8-auto-v4.sh
     ```
 
 4.  *(Optional but Recommended):* Run it using the **User Scripts** plugin on unRAID for easier management.
+
+5.  *(Optional)* **One-time notification setup:**
+
+    ```bash
+    ./consld8-auto-v4.sh -C
+    ```
+
+    Walks you through configuring Pushover and/or email report settings, with a live test send for each. Settings are saved locally next to the script.
 
 ---
 
@@ -90,18 +98,36 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 | `-f` | **Force Execution.** Overrides test mode, and files **will be moved**. | Both |
 | `-v` | Increase verbosity (recommended for Auto Mode planning). | Both |
 | `-a` | **FULL AUTOMATIC PLANNING MODE.** Scans all folders, generates an optimized plan, and executes (if `-f` is also used). | Auto |
-| `-I` | **INTERACTIVE MODE.** Prompts you to select a specific folder and destination disk. | Interactive |
-| **`-L <path>`** | **REQUIRED for non-interactive execution with `-a`.** Sets the base share path (e.g., `/mnt/user/TVSHOWS`) non-interactively, bypassing prompts. | Auto |
+| `-I` | **INTERACTIVE MODE.** Prompts you to select one or more folders and a destination disk for each. | Interactive |
+| **`-L <path>`** | Sets the base share path (e.g., `/mnt/user/TVSHOWS`) non-interactively. **REQUIRED for fully non-interactive execution with `-a`** (or just pass the path as the last argument, see below). | Auto |
+| `-s <GB>` | Sets the required minimum Safety Buffer in Gigabytes, overriding the default (200 GB). | Both |
+| `-p` | Send a **Pushover** notification report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
+| `-m` | Send an **email** report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
+| `-C` | One-time setup wizard for Pushover/email report settings, then exits. | — |
 
 ---
 
 ### 1. Interactive Mode Example
 
-Use this mode for granular control over one specific folder.
+Use this mode for granular control — toggle one or many folders (`1-6`, `1,3,5`, mixed `1-3,6`) and let the script pick the best destination disk for each.
 
 ```bash
 # Run in Interactive Mode and Dry Run (Default)
-./consld8-2.0.0.sh -I
+./consld8-auto-v4.sh -I
 
 # Run in Interactive Mode and EXECUTE the move
-./consld8-2.0.0.sh -I -f
+./consld8-auto-v4.sh -I -f
+```
+
+### 2. Automatic Mode Example
+
+Use this mode for scheduled/unattended consolidation of an entire share. A trailing path argument works the same as `-L`:
+
+```bash
+# Dry run plan for the whole share (Default)
+./consld8-auto-v4.sh -a /mnt/user/TVSHOWS
+
+# Fully automated, non-interactive, EXECUTE the move,
+# and send a Pushover + email report when it's done
+./consld8-auto-v4.sh -a -f -p -m /mnt/user/TVSHOWS
+```

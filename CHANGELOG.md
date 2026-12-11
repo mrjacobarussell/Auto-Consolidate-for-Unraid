@@ -4,7 +4,58 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [1.2.2] - 2025-12-03 (Latest)
+## [4.0.0] (Latest)
+
+### 🩹 Fixed
+-   **Critical: silent script death during Automatic Mode scans.** Several `[ cond ] && cmd` statements were the last command executed in a loop/function body. On some bash builds (confirmed on bash 5.3) this silently triggers `set -e` and kills the script with no error message, right after `"Scanning initial disk state..."` — no files moved, no error shown. Converted every such statement to an explicit `if` block.
+-   Added `set -o errtrace` plus a global `ERR` trap so any future failure prints the exact line, command, and exit code instead of dying silently.
+
+### ✨ Added
+-   **Startup banner:** every run now prints the full usage/flags list and states its current mode (dry-run vs. force) with a Ctrl+C-to-cancel reminder before any scanning begins.
+-   **Interactive multi-select:** folder selection now accepts ranges and comma lists in one entry (`1-6`, `1,3,5`, or mixed `1-3,6`), toggling all of them at once instead of one screen redraw per selection — much faster with large folder counts.
+-   **Confirmation defaults to Yes:** the `Proceed with consolidation?` prompt now accepts a bare Enter as Yes.
+-   **Positional base-share path:** a trailing path argument now works as a shorthand for `-L` (e.g. `consld8-auto -a -f /mnt/user/TVSHOWS`), handy for User Scripts/cron one-liners.
+-   **Pushover & email reports:** new `-C` one-time setup wizard configures Pushover push notifications and/or an email report recipient (with a live test send), saved to a local `.consld8.conf` (`chmod 600`). New `-p` / `-m` flags send a report after a completed (non-dry-run) run listing every folder moved + its destination disk, plus each disk's free space before vs. after.
+
+---
+
+## [3.0.0]
+
+### ✨ Added
+-   **Interactive Mode multi-folder toggle selection:** toggle individual folders by number, press `A` to toggle all/none, `D` when done. Auto-selects the best destination disk per folder using the same scoring as Auto Mode (file count priority, then free space fallback). Displays the full plan for review before any files move.
+-   Extracted `init_disk_state()` and `find_best_disk_for_folder()` helpers, shared between Interactive and Auto modes.
+
+---
+
+## [2.2.0]
+
+### 🩹 Fixed
+-   **Comprehensive fix for folder names containing spaces.** Replaced all brace-expanded disk loops (`/mnt/{disk*,cache}`) with a helper function (`get_disk_paths`) that returns a pre-built array, ensuring variable expansion with spaces is always safe. Replaced all `find | while read` patterns with `find -print0 | while IFS= read -r -d ""` throughout. Ensured all path variables used in commands are consistently quoted.
+
+---
+
+## [2.1.1]
+
+### 🩹 Fixed
+-   Corrected a syntax error in the `is_consolidated` function where an `if` statement was not closed with `fi`, causing the script to fail on execution.
+
+---
+
+## [2.1.0]
+
+### ✨ Added
+-   Added flag `-s <GB>` to non-interactively set the minimum free space Safety Buffer in Gigabytes, overriding the default. Input validation ensures a positive integer is provided.
+
+---
+
+## [2.0.0]
+
+### ✨ Added
+-   **Major release: full support for non-interactive execution (Cron/Automation).** New flag `-L <path>` to non-interactively set the base share path (e.g., `/mnt/user/TVSHOWS`). When both `-a` (Automatic Mode) and `-L` are provided, the script now bypasses all interactive prompts (Share Selection, Safety Margin, and Scan Verbosity), using script defaults for true non-interactive execution.
+
+---
+
+## [1.2.2] - 2025-12-03
 
 ### 🩹 Fixed
 -   Fixed a **color error** in 'Progress Only' (Mode 3) scan output where the ANSI reset code (`\033[0m`) was printing literally due to incorrect `printf` formatting. The progress line is now correctly formatted and displayed.
