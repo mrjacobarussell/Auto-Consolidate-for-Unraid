@@ -1,9 +1,18 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.1.0)
-VERSION="4.1.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.2.0)
+VERSION="4.2.0"
 # --- Version Notes ---
+# v4.2.0: FEATURE - Interactive Mode now asks "Try to consolidate N folder(s)
+#         to one drive?" right after folder selection, before any disk
+#         scanning begins (Enter = Yes; No cancels cleanly).
+#         FEATURE - Both modes now read unRAID's own share config
+#         (/boot/config/shares/<Share>.cfg, read-only) and print the
+#         share's actual Allocation Method + Split Level, warning (never
+#         blocking) if they're not set to resist re-fragmentation
+#         (Allocation != High-water, or Split Level 0/unset).
+#
 # v4.1.0: FEATURE - New -n <spec> flag (and an interactive prompt when not
 #         passed) restricts which folders are listed/planned by first letter.
 #         Accepts single letters, ranges, and comma lists: 'A-C', 'A,B,D',
@@ -492,6 +501,48 @@ send_run_notifications() {
     fi
 }
 
+# --- Read-only check of unRAID's own share config (/boot/config/shares/<Share>.cfg) ---
+# Looks up Allocation method + Split Level for the share BASE_SHARE belongs to, and warns
+# (never blocks) if they're not set to protect against re-fragmentation after this script runs.
+check_unraid_share_config() {
+    local share_path="$1"
+    local share_name cfg_path
+    share_name=$(basename "$share_path")
+    cfg_path="/boot/config/shares/${share_name}.cfg"
+
+    if [ ! -f "$cfg_path" ]; then
+        cfg_path=$(find /boot/config/shares -maxdepth 1 -iname "${share_name}.cfg" 2>/dev/null | head -n 1)
+    fi
+
+    if [ -z "$cfg_path" ] || [ ! -r "$cfg_path" ]; then
+        return 0
+    fi
+
+    local allocator split_level
+    allocator=$(grep -m1 '^shareAllocator=' "$cfg_path" 2>/dev/null | cut -d'"' -f2)
+    split_level=$(grep -m1 '^shareSplitLevel=' "$cfg_path" 2>/dev/null | cut -d'"' -f2)
+
+    printf "%b\n" "${CYAN}--- unRAID Share Settings: ${BLUE}${share_name}${RESET}${CYAN} (read-only check) ---${RESET}"
+    printf "%b\n" "  Allocation Method: ${BLUE}${allocator:-not set}${RESET}"
+    printf "%b\n" "  Split Level: ${BLUE}${split_level:-0 / unrestricted}${RESET}"
+
+    local warned=false
+    if [ "$allocator" != "highwater" ]; then
+        printf "%b\n" "  ${YELLOW}WARNING: Allocation method is not 'High-water'. New writes may scatter across disks instead of filling one at a time.${RESET}"
+        warned=true
+    fi
+    if [ -z "$split_level" ] || [ "$split_level" = "0" ]; then
+        printf "%b\n" "  ${YELLOW}WARNING: Split Level is unrestricted — unRAID can re-split a folder this script just consolidated the next time a file is added to it.${RESET}"
+        warned=true
+    fi
+    if [ "$warned" = true ]; then
+        printf "%b\n" "  ${YELLOW}Recommended: set Allocation=High-water and Split Level>=1 for this share in unRAID's own Share settings.${RESET}"
+    else
+        printf "%b\n" "  ${GREEN}Looks good — this share is configured to resist re-fragmentation.${RESET}"
+    fi
+    echo ""
+}
+
 # --- Letter filter: restrict which folders are listed/planned by first letter ---
 # Spec syntax: single letters, ranges, and '#' (for names not starting A-Z), comma-separated.
 # Examples: "A-C", "A,B,D", "A-C,F,#". Empty spec = no filtering.
@@ -909,6 +960,8 @@ interactive_consolidation() {
     fi
     echo ""
 
+    check_unraid_share_config "$BASE_SHARE"
+
     # Safety margin
     if [ "$safety_set_by_arg" = false ]; then
         prompt_for_min_free_space
@@ -1107,6 +1160,16 @@ interactive_consolidation() {
         fi
     done
 
+    echo ""
+    read -r -p "Try to consolidate ${#selected_components[@]} folder(s) to one drive? (Y/n) [Enter = Yes]: " TRY_CONSOLIDATE_CONFIRM
+    case "$TRY_CONSOLIDATE_CONFIRM" in
+        [Nn]*)
+            printf "%b\n" "${YELLOW}Cancelled — no folders selected for planning.${RESET}"
+            return 0
+            ;;
+    esac
+    echo ""
+
     # --- Inline disk state scan (declare -A in same function scope avoids cross-function array issues) ---
     local ic_disk_paths=()
     get_disk_paths ic_disk_paths
@@ -1292,6 +1355,8 @@ auto_plan_and_execute() {
         printf "%b\n" ">> MODE: ${GREEN}FORCE (Files WILL be moved)${RESET}"
     fi
     echo ""
+
+    check_unraid_share_config "$BASE_SHARE"
 
     # 2. Scan Verbosity Configuration
     local scan_verbosity_mode=2

@@ -4,7 +4,15 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.1.0] (Latest)
+## [4.2.0] (Latest)
+
+### ✨ Added
+-   **"Try to consolidate?" confirm:** Interactive Mode now asks `Try to consolidate N folder(s) to one drive?` right after you pick folders, before any disk scanning begins (Enter = Yes; No cancels cleanly, separate from the later final move confirmation).
+-   **Read-only unRAID share config check:** both modes now read the share's actual config (`/boot/config/shares/<Share>.cfg`) and print its real Allocation Method + Split Level, warning (never blocking) when they're not set to resist re-fragmentation (Allocation isn't `High-water`, or Split Level is `0`/unset) — the exact settings called out in the Cause/Fix section above.
+
+---
+
+## [4.1.0]
 
 ### ✨ Added
 -   **Letter filter (`-n <spec>`):** restrict which folders are listed/planned by first letter, in both Interactive and Automatic mode. Accepts single letters, ranges, and comma lists: `A-C`, `A,B,D`, mixed `A-C,F`. Use `#` to include/exclude names that don't start with `A-Z`. Prompts interactively when not passed and not running fully non-interactively.
