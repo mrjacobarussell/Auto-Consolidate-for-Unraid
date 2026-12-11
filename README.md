@@ -15,11 +15,29 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.0.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.1.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
 This script automates or facilitates the safe movement of files from fragmented shares (like `TVSHOWS` or `MOVIES`) to a single target disk/cache drive, optimizing disk usage and spin-down efficiency.
+
+---
+
+## ⚠️ Cause: Why Your Shares Keep Getting Fragmented
+
+If a show or movie folder keeps splitting back across multiple disks even after you clean it up, it's not this script's fault — it's your **unRAID share settings**:
+
+* **Allocation method** other than **High-water** lets unRAID spread new files across whichever disk it picks next, instead of filling one disk before moving to the next.
+* **Split level 0** (the default) lets unRAID split a single top-level folder — e.g. `TVSHOWS/Breaking Bad/` — across multiple disks on *any* new write, undoing consolidation the moment a new episode lands.
+
+### ✅ The Fix (do this first, before running the script)
+
+For every share you plan to consolidate, go to **unRAID → Shares → (your share) → Settings** and set:
+
+1. **Allocation method:** `High-water`
+2. **Split level:** `1` (protects the top-level folder from being split; use `2` if you also want season/album subfolders protected)
+
+This stops the *new* fragmentation. It does nothing about fragmentation that **already happened** before you changed the setting — that's what `consld8-auto` is for. **Fix the share settings above, then run this script** to consolidate what's already scattered.
 
 ---
 
@@ -36,7 +54,9 @@ In an unRAID environment, user shares often become fragmented, with different pa
     2.  **Existing Files:** Prioritizes moving to the disk that **already holds the largest fragment** for that specific folder, reducing I/O and increasing the likelihood of successful spin-down.
     3.  **Free Space:** Uses available free space as a tie-breaker.
 * **Interactive multi-select:** Toggle folders one at a time, or enter a range/list in one go (`1-6`, `1,3,5`, mixed `1-3,6`) instead of a redraw per selection.
-* **Pushover & email reports (New in v4.0.0):** Run `-C` once to configure Pushover push notifications and/or an email recipient. Use `-p` / `-m` on future runs to get a report of every folder moved + destination disk, plus free space before/after, per disk.
+* **Pushover & email reports:** Run `-C` once to configure Pushover push notifications and/or an email recipient. Use `-p` / `-m` on future runs to get a report of every folder moved + destination disk, plus free space before/after, per disk.
+* **Letter filter (New in v4.1.0):** Restrict which folders get listed/planned by first letter with `-n` (e.g. `A-C`, `A,B,D`, mixed `A-C,F`, or `#` for names not starting A-Z) — useful for working through a huge share in batches.
+* **Per-share disk exclusions (New in v4.1.0):** Configure via `-C`, mirroring unRAID's own per-share Included/Excluded disks — a disk excluded for a share is never chosen as a *new* destination for it, though existing fragments already there still get merged off of it.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
@@ -101,9 +121,10 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 | `-I` | **INTERACTIVE MODE.** Prompts you to select one or more folders and a destination disk for each. | Interactive |
 | **`-L <path>`** | Sets the base share path (e.g., `/mnt/user/TVSHOWS`) non-interactively. **REQUIRED for fully non-interactive execution with `-a`** (or just pass the path as the last argument, see below). | Auto |
 | `-s <GB>` | Sets the required minimum Safety Buffer in Gigabytes, overriding the default (200 GB). | Both |
+| `-n <spec>` | Restrict folders by first letter: single letters, ranges, comma lists (`A-C`, `A,B,D`, mixed `A-C,F`), or `#` for names not starting A-Z. Prompted interactively if omitted. | Both |
 | `-p` | Send a **Pushover** notification report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
 | `-m` | Send an **email** report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
-| `-C` | One-time setup wizard for Pushover/email report settings, then exits. | — |
+| `-C` | One-time setup wizard for Pushover/email report settings and per-share disk exclusions, then exits. | — |
 
 ---
 
@@ -130,4 +151,19 @@ Use this mode for scheduled/unattended consolidation of an entire share. A trail
 # Fully automated, non-interactive, EXECUTE the move,
 # and send a Pushover + email report when it's done
 ./consld8-auto-v4.sh -a -f -p -m /mnt/user/TVSHOWS
+
+# Only consolidate shows/movies starting with A through C
+./consld8-auto-v4.sh -a -f -n A-C /mnt/user/TVSHOWS
 ```
+
+### 3. Disk Exclusions Example
+
+Run the setup wizard once per share you want to restrict:
+
+```bash
+./consld8-auto-v4.sh -C
+# Share path: /mnt/user/TVSHOWS
+# Disks to exclude: disk1,disk2
+```
+
+From then on, `disk1` and `disk2` will never be picked as a new destination for `TVSHOWS` folders — existing fragments on them still get merged off onto an allowed disk.

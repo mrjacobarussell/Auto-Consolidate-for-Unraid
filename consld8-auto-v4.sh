@@ -1,9 +1,20 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.0.0)
-VERSION="4.0.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.1.0)
+VERSION="4.1.0"
 # --- Version Notes ---
+# v4.1.0: FEATURE - New -n <spec> flag (and an interactive prompt when not
+#         passed) restricts which folders are listed/planned by first letter.
+#         Accepts single letters, ranges, and comma lists: 'A-C', 'A,B,D',
+#         mixed 'A-C,F'. Use '#' to include/exclude names that don't start
+#         with A-Z. Works in both Interactive and Automatic modes.
+#         FEATURE - Per-share disk exclusions, configured via -C, mirroring
+#         unRAID's own per-share Included/Excluded disks: a disk marked
+#         excluded for a share is never chosen as a NEW destination, but
+#         fragments already sitting on it are still merged off of it onto an
+#         allowed disk. Stored in .consld8.conf as EXCLUDE_DISKS__<SHARE>.
+#
 # v4.0.0: FIX - Critical: several '[ cond ] && cmd' statements were the last
 #         command run in a loop/function body. On some bash builds (confirmed
 #         on bash 5.3) this silently triggers 'set -e' and kills the script
@@ -126,9 +137,12 @@ options:
             REQUIRED for non-interactive cron execution with -a.
             (A trailing positional path argument, e.g. '-a -f /mnt/user/TVSHOWS', works the same way.)
   -s <GB>   Sets the required minimum Safety Buffer in Gigabytes (GB). Overrides default (${DEFAULT_SAFETY_BUFFER_GB} GB).
+  -n <spec> Restrict folders by first letter, non-interactively. Accepts single letters,
+            ranges, and '#' for names not starting A-Z, comma-separated (e.g. 'A-C', 'A,B,D', 'A-C,#').
   -p        Send a Pushover notification report when the run finishes moving files.
   -m        Send an email report when the run finishes moving files.
-  -C        One-time setup wizard: configure Pushover and/or email report settings, then exit.
+  -C        One-time setup wizard: configure Pushover/email report settings and/or
+            per-share disk exclusions (disks a share may never be consolidated onto), then exit.
 EOF
 }
 # Set shell options
@@ -150,9 +164,11 @@ SCRIPT_VERSION="$VERSION"
 send_pushover=false
 send_mail=false
 run_setup_wizard=false
+LETTER_FILTER_SPEC=""
+letter_filter_set_by_arg=false
 # -------------------
 # --- Argument Parsing ---
-while getopts "htfvaIL:s:pmC" opt; do
+while getopts "htfvaIL:s:n:pmC" opt; do
   case "$opt" in
     h)
       usage
@@ -192,6 +208,10 @@ while getopts "htfvaIL:s:pmC" opt; do
           printf "%b\n" "${RED}Error: -s flag requires a positive integer value in Gigabytes. Exiting.${RESET}" >&2
           exit 1
       fi
+      ;;
+    n)
+      LETTER_FILTER_SPEC="$OPTARG"
+      letter_filter_set_by_arg=true
       ;;
     p)
       send_pushover=true
@@ -303,12 +323,81 @@ configure_notifications() {
             fi
             ;;
     esac
+    echo ""
+
+    printf "%b\n" "${CYAN}--- Disk Exclusions (optional) ---${RESET}"
+    echo "Prevent specific disks from ever being chosen as a NEW destination for a share's"
+    echo "consolidated folders — like unRAID's own per-share Included/Excluded disks."
+    echo "(Fragments already sitting on an excluded disk still get merged OFF of it onto an allowed one.)"
+    local cfg_avail_disks=() cfg_avail_names=() cfg_ad
+    get_disk_paths cfg_avail_disks
+    for cfg_ad in "${cfg_avail_disks[@]}"; do cfg_avail_names+=("${cfg_ad#/mnt/}"); done
+    echo "Available disks: ${cfg_avail_names[*]}"
+    echo ""
+
+    while true; do
+        read -r -p "Configure exclusions for a share? (y/n): " add_excl_choice
+        case "$add_excl_choice" in
+            [Yy]*)
+                read -r -p "Share path (e.g. /mnt/user/TVSHOWS): " excl_share_path
+                if [ ! -d "$excl_share_path" ]; then
+                    printf "%b\n" "${RED}'$excl_share_path' is not a valid directory. Skipping.${RESET}"
+                    continue
+                fi
+                local excl_key excl_varname excl_current
+                excl_key=$(get_exclude_key_for_share "$excl_share_path")
+                excl_varname="EXCLUDE_DISKS__${excl_key}"
+                excl_current="${!excl_varname:-}"
+                printf "%b\n" "Current exclusions for ${BLUE}$(basename "$excl_share_path")${RESET}: ${YELLOW}${excl_current:-none}${RESET}"
+                read -r -p "Disks to exclude, comma-separated (e.g. disk1,disk2), or blank to clear: " excl_input
+
+                local excl_tokens=() excl_valid=() excl_bad=()
+                IFS=',' read -r -a excl_tokens <<< "$excl_input"
+                local excl_tok excl_found excl_ad
+                for excl_tok in "${excl_tokens[@]}"; do
+                    excl_tok="$(echo "$excl_tok" | tr -d '[:space:]')"
+                    [ -z "$excl_tok" ] && continue
+                    excl_found=false
+                    for excl_ad in "${cfg_avail_names[@]}"; do
+                        if [ "$excl_ad" = "$excl_tok" ]; then excl_found=true; break; fi
+                    done
+                    if [ "$excl_found" = true ]; then
+                        excl_valid+=("$excl_tok")
+                    else
+                        excl_bad+=("$excl_tok")
+                    fi
+                done
+                if [ ${#excl_bad[@]} -gt 0 ]; then
+                    printf "%b\n" "${YELLOW}Warning: ignoring unknown disk name(s): ${excl_bad[*]}${RESET}"
+                fi
+
+                local excl_joined
+                excl_joined=$(IFS=,; echo "${excl_valid[*]}")
+                declare -g "$excl_varname=$excl_joined"
+                if [ -n "$excl_joined" ]; then
+                    printf "%b\n" "${GREEN}Saved: $(basename "$excl_share_path") excluded from: $excl_joined${RESET}"
+                else
+                    printf "%b\n" "${YELLOW}Cleared exclusions for $(basename "$excl_share_path").${RESET}"
+                fi
+                echo ""
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
 
     {
         echo "# consld8-auto notification config - generated by -C setup"
         echo "PUSHOVER_USER_KEY=\"${cfg_pushover_user}\""
         echo "PUSHOVER_API_TOKEN=\"${cfg_pushover_token}\""
         echo "MAIL_TO=\"${cfg_mail_to}\""
+        echo ""
+        echo "# Disk exclusions per share (key = sanitized share folder name)"
+        local excl_var
+        for excl_var in $(compgen -v "EXCLUDE_DISKS__" 2>/dev/null | sort); do
+            printf '%s="%s"\n' "$excl_var" "${!excl_var}"
+        done
     } > "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 
@@ -401,6 +490,114 @@ send_run_notifications() {
     if [ "$send_mail" = true ]; then
         send_mail_report "$subject" "$REPORT_FULL"
     fi
+}
+
+# --- Letter filter: restrict which folders are listed/planned by first letter ---
+# Spec syntax: single letters, ranges, and '#' (for names not starting A-Z), comma-separated.
+# Examples: "A-C", "A,B,D", "A-C,F,#". Empty spec = no filtering.
+LETTER_FILTER_ENABLED=false
+declare -A LETTER_FILTER_SET=()
+
+parse_letter_filter() {
+    local spec="$1"
+    LETTER_FILTER_SET=()
+    if [ -z "$spec" ]; then
+        LETTER_FILTER_ENABLED=false
+        return 0
+    fi
+
+    local upper_spec
+    upper_spec=$(echo "$spec" | tr '[:lower:]' '[:upper:]')
+    local tokens=()
+    IFS=',' read -r -a tokens <<< "$upper_spec"
+
+    local token had_valid=false
+    for token in "${tokens[@]}"; do
+        if [ "$token" = "#" ]; then
+            LETTER_FILTER_SET["#"]=1
+            had_valid=true
+        elif [[ "$token" =~ ^([A-Z])-([A-Z])$ ]]; then
+            local start_ord end_ord c o
+            start_ord=$(printf "%d" "'${BASH_REMATCH[1]}")
+            end_ord=$(printf "%d" "'${BASH_REMATCH[2]}")
+            if [ "$start_ord" -gt "$end_ord" ]; then
+                local _swap="$start_ord"; start_ord="$end_ord"; end_ord="$_swap"
+            fi
+            for (( o=start_ord; o<=end_ord; o++ )); do
+                c=$(printf "\\$(printf '%03o' "$o")")
+                LETTER_FILTER_SET["$c"]=1
+            done
+            had_valid=true
+        elif [[ "$token" =~ ^[A-Z]$ ]]; then
+            LETTER_FILTER_SET["$token"]=1
+            had_valid=true
+        else
+            printf "%b\n" "${RED}Warning: ignoring invalid letter filter token '$token'.${RESET}" >&2
+        fi
+    done
+
+    LETTER_FILTER_ENABLED="$had_valid"
+}
+
+# Returns 0 (match) if folder_name passes the active letter filter, or if no filter is active.
+folder_matches_letter_filter() {
+    local folder_name="$1"
+    if [ "$LETTER_FILTER_ENABLED" != true ]; then
+        return 0
+    fi
+    local first_char="${folder_name:0:1}"
+    first_char=$(echo "$first_char" | tr '[:lower:]' '[:upper:]')
+    if ! [[ "$first_char" =~ ^[A-Z]$ ]]; then
+        first_char="#"
+    fi
+    if [ -n "${LETTER_FILTER_SET[$first_char]:-}" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Interactive prompt to configure the letter filter when not set via -n.
+prompt_for_letter_filter() {
+    printf "%b\n" "${CYAN}--- Letter Filter ---${RESET}"
+    echo "Restrict folders by first letter? (e.g. 'A-C', 'A,B,D', 'A-C,#' for non-letter names too)"
+    read -r -p "Enter a filter, or press Enter to show all: " LETTER_FILTER_INPUT
+    parse_letter_filter "$LETTER_FILTER_INPUT"
+    if [ "$LETTER_FILTER_ENABLED" = true ]; then
+        printf "%b\n" "${YELLOW}Letter filter set: ${LETTER_FILTER_INPUT}${RESET}"
+    else
+        printf "%b\n" "${YELLOW}No letter filter — showing all folders.${RESET}"
+    fi
+    echo ""
+}
+
+# --- Per-share disk exclusions (configured via -C), similar to unRAID's own Included/Excluded disks ---
+# Stored in CONFIG_FILE as EXCLUDE_DISKS__<KEY>="disk1,disk2" where KEY is the sanitized share folder name.
+# Excluded disks are never chosen as a NEW destination; existing fragments already on one are still
+# merged off of it onto an allowed disk (same as unRAID's own exclusion semantics).
+get_exclude_key_for_share() {
+    local name
+    name=$(basename "$1")
+    printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_'
+}
+
+# Returns 0 if disk_name is excluded for share_path, 1 otherwise.
+is_disk_excluded_for_share() {
+    local disk_name="$1" share_path="$2"
+    local key varname list
+    key=$(get_exclude_key_for_share "$share_path")
+    varname="EXCLUDE_DISKS__${key}"
+    list="${!varname:-}"
+    if [ -z "$list" ]; then
+        return 1
+    fi
+    local d
+    local IFS=','
+    for d in $list; do
+        if [ "$d" = "$disk_name" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Function to check if a share component is consolidated (exists on 1 or fewer disks)
@@ -658,6 +855,11 @@ find_best_disk_for_folder() {
 
     for d_path in "${disk_paths[@]}"; do
         local disk_name="${d_path#/mnt/}"
+
+        if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
+            continue
+        fi
+
         local current_folder_on_disk_size=0
         if [ -d "$d_path/$share_component" ]; then
             current_folder_on_disk_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
@@ -743,6 +945,15 @@ interactive_consolidation() {
     done
     echo ""
 
+    if [ "$letter_filter_set_by_arg" = true ]; then
+        parse_letter_filter "$LETTER_FILTER_SPEC"
+        if [ "$LETTER_FILTER_ENABLED" = true ]; then
+            printf "%b\n" "Letter filter set by -n flag: ${BLUE}${LETTER_FILTER_SPEC}${RESET}"
+        fi
+    else
+        prompt_for_letter_filter
+    fi
+
     printf "%b\n" "Scanning for subfolders in ${BLUE}$BASE_SHARE${RESET}..."
 
     local all_folders=()
@@ -760,9 +971,12 @@ interactive_consolidation() {
         exit 1
     fi
 
-    # Apply consolidated filter to build the display list
+    # Apply letter + consolidated filters to build the display list
     local display_folders=()
     for folder_name in "${all_folders[@]}"; do
+        if ! folder_matches_letter_filter "$folder_name"; then
+            continue
+        fi
         local share_component="${BASE_SHARE#/mnt/user/}/$folder_name"
         if [ "$filter_consolidated" = true ]; then
             if ! is_consolidated "$share_component"; then
@@ -943,6 +1157,11 @@ interactive_consolidation() {
 
         for ic_d in "${ic_disk_paths[@]}"; do
             local ic_dname="${ic_d#/mnt/}"
+
+            if is_disk_excluded_for_share "$ic_dname" "$BASE_SHARE"; then
+                continue
+            fi
+
             local ic_on_disk=0
             if [ -d "$ic_d/$ic_sc" ]; then
                 ic_on_disk=$(du -s "$ic_d/$ic_sc" 2>/dev/null | cut -f 1) || ic_on_disk=0
@@ -1100,6 +1319,18 @@ auto_plan_and_execute() {
         printf "%b\n" "${YELLOW}Non-Interactive Mode: Scan verbosity set to Minimal (Mode 2).${RESET}"
     fi
 
+    # 2b. Letter Filter Configuration
+    if [ "$letter_filter_set_by_arg" = true ]; then
+        parse_letter_filter "$LETTER_FILTER_SPEC"
+        if [ "$LETTER_FILTER_ENABLED" = true ]; then
+            printf "%b\n" "Letter filter set by -n flag: ${BLUE}${LETTER_FILTER_SPEC}${RESET}"
+        fi
+    elif [ "$fully_automated_cron" = false ]; then
+        prompt_for_letter_filter
+    else
+        parse_letter_filter ""
+    fi
+
     # 3. Build disk list once — reused throughout
     local disk_paths=()
     get_disk_paths disk_paths
@@ -1123,6 +1354,11 @@ auto_plan_and_execute() {
         FOLDER_COUNTER=$((FOLDER_COUNTER + 1))
         local share_component="${full_src_path#/mnt/user/}"   # e.g., TVSHOWS/Show Name
         if [ -z "$share_component" ]; then continue; fi
+
+        if ! folder_matches_letter_filter "$(basename "$full_src_path")"; then
+            if [ "$scan_verbosity_mode" -eq 3 ]; then printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"; fi
+            continue
+        fi
 
         local folder_size
         folder_size=$(du -s "$full_src_path" 2>/dev/null | cut -f 1)
@@ -1165,6 +1401,11 @@ auto_plan_and_execute() {
 
         for d_path in "${disk_paths[@]}"; do
             local disk_name="${d_path#/mnt/}"
+
+            if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
+                if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name excluded for this share.${RESET}"; fi
+                continue
+            fi
 
             local current_folder_on_disk_size=0
             if [ -d "$d_path/$share_component" ]; then

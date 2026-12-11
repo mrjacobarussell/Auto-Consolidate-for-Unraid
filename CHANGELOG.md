@@ -4,7 +4,20 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.0.0] (Latest)
+## [4.1.0] (Latest)
+
+### ✨ Added
+-   **Letter filter (`-n <spec>`):** restrict which folders are listed/planned by first letter, in both Interactive and Automatic mode. Accepts single letters, ranges, and comma lists: `A-C`, `A,B,D`, mixed `A-C,F`. Use `#` to include/exclude names that don't start with `A-Z`. Prompts interactively when not passed and not running fully non-interactively.
+-   **Per-share disk exclusions:** configured via `-C`, mirroring unRAID's own per-share Included/Excluded disks setting. A disk marked excluded for a share is never chosen as a *new* destination — existing fragments already sitting on it are still merged off of it onto an allowed disk, same as unRAID's own exclusion semantics. Stored in `.consld8.conf` as `EXCLUDE_DISKS__<SHARE>`.
+
+### 📝 Note on unRAID share settings
+This script only controls where **existing** fragments get consolidated to. It does not change your share's own unRAID configuration, so for consolidation to actually stick, set each share's **Allocation method** to **High-water** and **Split level** to at least **1** in unRAID's own Shares settings:
+-   **High-water** keeps new writes landing on the disk with the most free space until a threshold, rather than unRAID's default most-free-first behavior scattering files evenly across every disk — fewer new fragments to begin with.
+-   **Split level 1** stops unRAID's own allocator from splitting a single top-level folder (e.g. `TVSHOWS/Breaking Bad/`) across multiple disks on new writes — without it, unRAID can re-fragment a folder this script just consolidated the next time a new episode/file is added to it. Split level 2 additionally protects the next directory level down (e.g. season subfolders) if you care about that too.
+
+---
+
+## [4.0.0]
 
 ### 🩹 Fixed
 -   **Critical: silent script death during Automatic Mode scans.** Several `[ cond ] && cmd` statements were the last command executed in a loop/function body. On some bash builds (confirmed on bash 5.3) this silently triggers `set -e` and kills the script with no error message, right after `"Scanning initial disk state..."` — no files moved, no error shown. Converted every such statement to an explicit `if` block.
