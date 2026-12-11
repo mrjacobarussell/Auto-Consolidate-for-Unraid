@@ -1,9 +1,23 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.2.1)
-VERSION="4.2.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.3.0)
+VERSION="4.3.0"
 # --- Version Notes ---
+# v4.3.0: FEATURE - Interactive folder picker is now a real arrow-key UI:
+#         Up/Down moves a highlighted cursor, Space toggles the highlighted
+#         folder, Enter confirms. Typed input (numbers/ranges/lists/A/D)
+#         still works exactly as before — just start typing a digit, comma,
+#         or dash and it switches to line-entry mode until you press Enter.
+#         Runs in the terminal's alternate screen buffer so a 600-folder
+#         list redraws in place instead of flooding scrollback, with a
+#         scrolling viewport ("N more above/below") sized to the terminal.
+#         Folder size and fragmented/consolidated status are now computed
+#         once up front and cached, instead of re-running du/find on every
+#         single keypress — redraws are instant even on large shares.
+#         Added a status icon per folder (fragmented vs. already on one
+#         disk) and unicode box-drawing borders around the picker panel.
+#
 # v4.2.1: FIX - get_disk_paths() only ever checked /mnt/disk* and the single
 #         hardcoded /mnt/cache, so any additional named pool (e.g. a second
 #         pool called "zrust") was invisible: never scanned as a source of
@@ -189,6 +203,10 @@ if [ ${DEBUG:=0} -gt 0 ]; then set -x; fi
 
 # Trap any command that triggers 'set -e' so a failure is never silent.
 trap 'printf "%b\n" "${RED}[FATAL] Aborted at line ${LINENO}: command \"${BASH_COMMAND}\" exited with status $?.${RESET}" >&2' ERR
+
+# Always restore the terminal (cursor visible, back out of any alternate screen buffer)
+# on exit, even if the arrow-key folder picker below is interrupted mid-draw.
+trap 'printf "\033[?25h\033[?1049l" 2>/dev/null' EXIT
 # --- Variables ---
 verbose=1
 dry_run=true      # Default to safety (Test mode)
@@ -1081,104 +1099,195 @@ interactive_consolidation() {
         toggled[$i]="false"
     done
 
-    while true; do
-        echo ""
-        printf "%b\n" "${CYAN}--- Select Folders to Consolidate ---${RESET}"
-        printf "%b\n" "  ${GREEN}<number>${RESET} toggle  |  ${GREEN}1-6${RESET} range  |  ${GREEN}1,3,5${RESET} list  |  ${GREEN}1-3,6${RESET} mixed  |  ${GREEN}A${RESET} toggle all/none  |  ${GREEN}D${RESET} done"
-        echo ""
+    # Precompute size + consolidation-status per folder ONCE — redraws just read these
+    # cached arrays instead of re-running du/find on every arrow key press.
+    local folder_size_fmt=() folder_status_icon=()
+    for (( i=0; i<${#display_folders[@]}; i++ )); do
+        local folder="${display_folders[$i]}"
+        local folder_size_kb
+        folder_size_kb=$(du -s "$BASE_SHARE/$folder" 2>/dev/null | cut -f 1)
+        folder_size_fmt[$i]=$(numfmt --to=iec --from-unit=1K "${folder_size_kb:-0}")
+        local share_component="${BASE_SHARE#/mnt/user/}/$folder"
+        if is_consolidated "$share_component"; then
+            folder_status_icon[$i]="${GREEN}●${RESET}"
+        else
+            folder_status_icon[$i]="${YELLOW}◐${RESET}"
+        fi
+    done
 
-        for (( i=0; i<${#display_folders[@]}; i++ )); do
-            local folder="${display_folders[$i]}"
-            local marker
-            if [ "${toggled[$i]}" = "true" ]; then
-                marker="${GREEN}[x]${RESET}"
-            else
-                marker="[ ]"
-            fi
-            local folder_size_kb
-            folder_size_kb=$(du -s "$BASE_SHARE/$folder" 2>/dev/null | cut -f 1)
-            local formatted_size
-            formatted_size=$(numfmt --to=iec --from-unit=1K "${folder_size_kb:-0}")
-            printf "%b\n" "  $marker ${GREEN}$((i+1))${CYAN}.${RESET} $folder ${BLUE}($formatted_size)${RESET}"
-        done
+    local total=${#display_folders[@]}
+    local cursor=0
+    local window_start=0
+    local term_lines
+    term_lines=$(tput lines 2>/dev/null)
+    [[ "$term_lines" =~ ^[0-9]+$ ]] || term_lines=24
+    local viewport_size=$((term_lines - 9))
+    if [ "$viewport_size" -lt 5 ]; then viewport_size=5; fi
+    local typed_buffer=""
+    local in_type_mode=false
+
+    printf '\033[?1049h\033[?25l'   # enter alternate screen, hide cursor
+
+    while true; do
+        if [ "$cursor" -lt "$window_start" ]; then window_start=$cursor; fi
+        if [ "$cursor" -ge $((window_start + viewport_size)) ]; then window_start=$((cursor - viewport_size + 1)); fi
+        if [ "$window_start" -lt 0 ]; then window_start=0; fi
 
         local selected_count=0
-        for (( i=0; i<${#display_folders[@]}; i++ )); do
+        for (( i=0; i<total; i++ )); do
             if [ "${toggled[$i]}" = "true" ]; then selected_count=$((selected_count+1)); fi
         done
 
+        printf '\033[H\033[2J'
+        printf "%b\n" "${CYAN}╭─ Select Folders to Consolidate ${BLUE}($BASE_SHARE)${CYAN} ─╮${RESET}"
+        printf "%b\n" "${CYAN}│${RESET} ${GREEN}↑/↓${RESET} move  ${GREEN}Space${RESET} toggle  ${GREEN}Enter${RESET} done  ${GREEN}A${RESET} all/none  |  or type ${GREEN}1-6${RESET} / ${GREEN}1,3,5${RESET} / ${GREEN}1-3,6${RESET} + Enter"
+        printf "%b\n" "${CYAN}│${RESET} ${GREEN}●${RESET} fragmented   ${YELLOW}◐${RESET} already on one disk"
         echo ""
-        printf "%b\n" "  ${GREEN}<number>${RESET} toggle  |  ${GREEN}1-6${RESET} range  |  ${GREEN}1,3,5${RESET} list  |  ${GREEN}1-3,6${RESET} mixed  |  ${GREEN}A${RESET} toggle all/none  |  ${GREEN}D${RESET} done"
-        printf "%b" "${CYAN}Selected: ${BLUE}${selected_count}${RESET}${CYAN}/${#display_folders[@]} — Enter command: ${RESET}"
-        read -r INPUT
 
-        case "$INPUT" in
+        local end=$(( window_start + viewport_size ))
+        if [ "$end" -gt "$total" ]; then end="$total"; fi
+        if [ "$window_start" -gt 0 ]; then
+            printf "%b\n" "  ${BLUE}  ↑ ${window_start} more above${RESET}"
+        fi
+        for (( i=window_start; i<end; i++ )); do
+            local marker cursor_mark
+            if [ "${toggled[$i]}" = "true" ]; then marker="${GREEN}[x]${RESET}"; else marker="[ ]"; fi
+            if [ "$i" -eq "$cursor" ]; then cursor_mark="${YELLOW}▶${RESET}"; else cursor_mark=" "; fi
+            printf "%b\n" " $cursor_mark $marker ${folder_status_icon[$i]} ${GREEN}$((i+1))${CYAN}.${RESET} ${display_folders[$i]} ${BLUE}(${folder_size_fmt[$i]})${RESET}"
+        done
+        if [ "$end" -lt "$total" ]; then
+            printf "%b\n" "  ${BLUE}  ↓ $((total - end)) more below${RESET}"
+        fi
+
+        echo ""
+        printf "%b\n" "${CYAN}╰─ Selected: ${BLUE}${selected_count}${RESET}${CYAN}/${total} ─ Row $((cursor+1))/${total} ─╯${RESET}"
+
+        if [ "$in_type_mode" = true ]; then
+            printf "%b" "${CYAN}Enter command: ${RESET}${typed_buffer}"
+        fi
+
+        local key
+        IFS= read -rsn1 key
+
+        if [ "$in_type_mode" = true ]; then
+            case "$key" in
+                "")
+                    INPUT="$typed_buffer"
+                    typed_buffer=""
+                    in_type_mode=false
+                    case "$INPUT" in
+                        [Aa])
+                            local all_on=true
+                            for (( i=0; i<total; i++ )); do
+                                if [ "${toggled[$i]}" = "false" ]; then all_on=false; break; fi
+                            done
+                            if [ "$all_on" = "true" ]; then
+                                for (( i=0; i<total; i++ )); do toggled[$i]="false"; done
+                            else
+                                for (( i=0; i<total; i++ )); do toggled[$i]="true"; done
+                            fi
+                            ;;
+                        [Dd])
+                            : # fall through to the done check below
+                            ;;
+                        *)
+                            if [[ "$INPUT" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+                                local _tokens=()
+                                IFS=',' read -r -a _tokens <<< "$INPUT"
+                                local token
+                                for token in "${_tokens[@]}"; do
+                                    local range_start range_end
+                                    if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+                                        range_start="${BASH_REMATCH[1]}"
+                                        range_end="${BASH_REMATCH[2]}"
+                                        if [ "$range_start" -gt "$range_end" ]; then
+                                            local _swap="$range_start"
+                                            range_start="$range_end"
+                                            range_end="$_swap"
+                                        fi
+                                    else
+                                        range_start="$token"
+                                        range_end="$token"
+                                    fi
+                                    local n
+                                    for (( n=range_start; n<=range_end; n++ )); do
+                                        if [ "$n" -ge 1 ] && [ "$n" -le "$total" ]; then
+                                            local idx=$((n-1))
+                                            if [ "${toggled[$idx]}" = "true" ]; then
+                                                toggled[$idx]="false"
+                                            else
+                                                toggled[$idx]="true"
+                                            fi
+                                            cursor=$idx
+                                        fi
+                                    done
+                                done
+                            fi
+                            ;;
+                    esac
+                    if [[ "$INPUT" =~ ^[Dd]$ ]]; then
+                        local done_count=0
+                        for (( i=0; i<total; i++ )); do
+                            if [ "${toggled[$i]}" = "true" ]; then done_count=$((done_count+1)); fi
+                        done
+                        if [ "$done_count" -gt 0 ]; then break; fi
+                    fi
+                    ;;
+                $'\x7f'|$'\x08')
+                    typed_buffer="${typed_buffer%?}"
+                    if [ -z "$typed_buffer" ]; then in_type_mode=false; fi
+                    ;;
+                *)
+                    typed_buffer+="$key"
+                    ;;
+            esac
+            continue
+        fi
+
+        case "$key" in
+            "")
+                if [ "$selected_count" -gt 0 ]; then break; fi
+                ;;
+            " ")
+                if [ "${toggled[$cursor]}" = "true" ]; then toggled[$cursor]="false"; else toggled[$cursor]="true"; fi
+                ;;
+            $'\x1b')
+                local seq2
+                IFS= read -rsn1 -t 0.05 seq2
+                if [ "$seq2" = "[" ]; then
+                    local seq3
+                    IFS= read -rsn1 -t 0.05 seq3
+                    case "$seq3" in
+                        A) cursor=$((cursor-1)); if [ "$cursor" -lt 0 ]; then cursor=$((total-1)); fi ;;
+                        B) cursor=$((cursor+1)); if [ "$cursor" -ge "$total" ]; then cursor=0; fi ;;
+                    esac
+                fi
+                ;;
             [Aa])
                 local all_on=true
-                for (( i=0; i<${#display_folders[@]}; i++ )); do
+                for (( i=0; i<total; i++ )); do
                     if [ "${toggled[$i]}" = "false" ]; then all_on=false; break; fi
                 done
                 if [ "$all_on" = "true" ]; then
-                    for (( i=0; i<${#display_folders[@]}; i++ )); do toggled[$i]="false"; done
-                    printf "%b\n" "${YELLOW}Deselected all.${RESET}"
+                    for (( i=0; i<total; i++ )); do toggled[$i]="false"; done
                 else
-                    for (( i=0; i<${#display_folders[@]}; i++ )); do toggled[$i]="true"; done
-                    printf "%b\n" "${GREEN}Selected all (${#display_folders[@]}).${RESET}"
+                    for (( i=0; i<total; i++ )); do toggled[$i]="true"; done
                 fi
                 ;;
             [Dd])
-                if [ "$selected_count" -eq 0 ]; then
-                    printf "%b\n" "${RED}No folders selected. Select at least one or press Ctrl+C to cancel.${RESET}"
-                else
-                    break
-                fi
+                if [ "$selected_count" -gt 0 ]; then break; fi
+                ;;
+            [0-9]|,|-)
+                in_type_mode=true
+                typed_buffer="$key"
                 ;;
             *)
-                if [[ "$INPUT" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
-                    local any_valid=false
-                    local _tokens=()
-                    IFS=',' read -r -a _tokens <<< "$INPUT"
-                    local token
-                    for token in "${_tokens[@]}"; do
-                        local range_start range_end
-                        if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-                            range_start="${BASH_REMATCH[1]}"
-                            range_end="${BASH_REMATCH[2]}"
-                            if [ "$range_start" -gt "$range_end" ]; then
-                                local _swap="$range_start"
-                                range_start="$range_end"
-                                range_end="$_swap"
-                            fi
-                        else
-                            range_start="$token"
-                            range_end="$token"
-                        fi
-                        local n
-                        for (( n=range_start; n<=range_end; n++ )); do
-                            if [ "$n" -ge 1 ] && [ "$n" -le "${#display_folders[@]}" ]; then
-                                any_valid=true
-                                local idx=$((n-1))
-                                if [ "${toggled[$idx]}" = "true" ]; then
-                                    toggled[$idx]="false"
-                                    printf "%b\n" "${YELLOW}  Deselected: ${display_folders[$idx]}${RESET}"
-                                else
-                                    toggled[$idx]="true"
-                                    printf "%b\n" "${GREEN}  Selected:   ${display_folders[$idx]}${RESET}"
-                                fi
-                            else
-                                printf "%b\n" "${RED}  Skipped out-of-range index: $n${RESET}"
-                            fi
-                        done
-                    done
-                    if [ "$any_valid" = "false" ]; then
-                        printf "%b\n" "${RED}Invalid input. Enter a number, range (1-6), comma list (1,3,5), mixed (1-3,6), A, or D.${RESET}"
-                    fi
-                else
-                    printf "%b\n" "${RED}Invalid input. Enter a number, range (1-6), comma list (1,3,5), mixed (1-3,6), A, or D.${RESET}"
-                fi
+                : # ignore unrecognized key
                 ;;
         esac
     done
+
+    printf '\033[?25h\033[?1049l'   # restore cursor, leave alternate screen
 
     # Build selected share components list
     local selected_components=()

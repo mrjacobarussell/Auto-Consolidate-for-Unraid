@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.2.1] (Latest)
+## [4.3.0] (Latest)
+
+### ✨ Added
+-   **Arrow-key folder picker.** Interactive Mode's folder selection is now a real TUI: Up/Down moves a highlighted cursor, Space toggles the highlighted folder, Enter confirms. Typed input (`1-6`, `1,3,5`, `A`, `D`) still works exactly as before — start typing a digit/comma/dash and it switches to line-entry mode until Enter.
+-   Runs in the terminal's alternate screen buffer with a scrolling viewport (`N more above/below`), so a 600-folder list redraws in place instead of flooding scrollback.
+-   Folder size and fragmented/consolidated status are computed once up front and cached — redraws are instant instead of re-running `du`/`find` on every keypress.
+-   Status icon per folder (`●` fragmented vs `◐` already on one disk) and unicode box-drawing borders around the picker panel.
+
+---
+
+## [4.2.1]
 
 ### 🩹 Fixed
 -   **Additional named pools (e.g. a second pool called `zrust`) were invisible.** `get_disk_paths()` only ever checked `/mnt/disk*` and a single hardcoded `/mnt/cache` — any other configured pool was never scanned as a source of existing fragments and could never be chosen as a consolidation destination. Now discovers every configured pool read-only from `/boot/config/pools/*.cfg`, falling back to `/mnt/cache` alone if that directory isn't present (older unRAID releases pre-multi-pool).

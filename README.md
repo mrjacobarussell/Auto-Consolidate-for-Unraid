@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.2.1)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.3.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -62,6 +62,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Live unRAID share config check (New in v4.2.0):** Before scanning, both modes read the share's actual config (read-only) and print its real Allocation Method + Split Level, warning if they're not set to resist re-fragmentation.
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
 * **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
+* **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
@@ -135,7 +136,7 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 
 ### 1. Interactive Mode Example
 
-Use this mode for granular control — toggle one or many folders (`1-6`, `1,3,5`, mixed `1-3,6`) and let the script pick the best destination disk for each.
+Use this mode for granular control. Navigate with Up/Down + Space + Enter, or just type a number/range/list (`1-6`, `1,3,5`, mixed `1-3,6`) — both work in the same screen. The script picks the best destination disk for each folder you select.
 
 ```bash
 # Run in Interactive Mode and Dry Run (Default)
