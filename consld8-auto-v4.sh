@@ -1,9 +1,17 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.3.0)
-VERSION="4.3.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.3.1)
+VERSION="4.3.1"
 # --- Version Notes ---
+# v4.3.1: FIX - `tput lines` can exit non-zero (e.g. unrecognized $TERM in
+#         some SSH/User-Scripts sessions), which under 'set -e' killed the
+#         script the instant the arrow-key folder picker opened. Guarded
+#         the assignment so a failing tput falls back to a 24-line default
+#         instead of aborting.
+#         FEATURE - Version banner now prints on every run, in every mode
+#         (including -C), before anything else.
+#
 # v4.3.0: FEATURE - Interactive folder picker is now a real arrow-key UI:
 #         Up/Down moves a highlighted cursor, Space toggles the highlighted
 #         folder, Enter confirms. Typed input (numbers/ranges/lists/A/D)
@@ -301,6 +309,9 @@ if [ -f "$CONFIG_FILE" ]; then
     # shellcheck disable=SC1090
     source "$CONFIG_FILE"
 fi
+
+# Version banner: always prints first, in every mode (including -C), before anything else.
+printf "%b\n" "${CYAN}consld8-auto v${VERSION}${RESET}"
 
 # --- Startup Banner: show usage and current run mode before any scanning (skipped for -C setup) ---
 if [ "$run_setup_wizard" = false ]; then
@@ -1119,7 +1130,7 @@ interactive_consolidation() {
     local cursor=0
     local window_start=0
     local term_lines
-    term_lines=$(tput lines 2>/dev/null)
+    term_lines=$(tput lines 2>/dev/null) || true
     [[ "$term_lines" =~ ^[0-9]+$ ]] || term_lines=24
     local viewport_size=$((term_lines - 9))
     if [ "$viewport_size" -lt 5 ]; then viewport_size=5; fi

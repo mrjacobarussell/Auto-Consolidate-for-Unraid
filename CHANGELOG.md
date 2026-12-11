@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.3.0] (Latest)
+## [4.3.1] (Latest)
+
+### 🩹 Fixed
+-   **Critical: the arrow-key folder picker could crash on open.** `tput lines` can exit non-zero (e.g. an unrecognized `$TERM` in some SSH/User Scripts sessions) — confirmed live on a real run, right after `"Scanning for subfolders..."`. Under `set -e` this killed the script the instant the picker opened. Guarded the assignment so a failing `tput` falls back to a 24-line default instead of aborting.
+
+### ✨ Added
+-   **Version banner** now prints first, in every mode (including `-C`), before anything else.
+
+---
+
+## [4.3.0]
 
 ### ✨ Added
 -   **Arrow-key folder picker.** Interactive Mode's folder selection is now a real TUI: Up/Down moves a highlighted cursor, Space toggles the highlighted folder, Enter confirms. Typed input (`1-6`, `1,3,5`, `A`, `D`) still works exactly as before — start typing a digit/comma/dash and it switches to line-entry mode until Enter.

@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.3.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.3.1)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -63,6 +63,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
 * **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
+* **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
