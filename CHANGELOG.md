@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.2.0] (Latest)
+## [4.2.1] (Latest)
+
+### 🩹 Fixed
+-   **Additional named pools (e.g. a second pool called `zrust`) were invisible.** `get_disk_paths()` only ever checked `/mnt/disk*` and a single hardcoded `/mnt/cache` — any other configured pool was never scanned as a source of existing fragments and could never be chosen as a consolidation destination. Now discovers every configured pool read-only from `/boot/config/pools/*.cfg`, falling back to `/mnt/cache` alone if that directory isn't present (older unRAID releases pre-multi-pool).
+
+---
+
+## [4.2.0]
 
 ### ✨ Added
 -   **"Try to consolidate?" confirm:** Interactive Mode now asks `Try to consolidate N folder(s) to one drive?` right after you pick folders, before any disk scanning begins (Enter = Yes; No cancels cleanly, separate from the later final move confirmation).

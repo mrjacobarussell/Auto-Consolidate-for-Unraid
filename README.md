@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.2.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.2.1)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -61,6 +61,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Per-share disk exclusions (New in v4.1.0):** Configure via `-C`, mirroring unRAID's own per-share Included/Excluded disks — a disk excluded for a share is never chosen as a *new* destination for it, though existing fragments already there still get merged off of it.
 * **Live unRAID share config check (New in v4.2.0):** Before scanning, both modes read the share's actual config (read-only) and print its real Allocation Method + Split Level, warning if they're not set to resist re-fragmentation.
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
+* **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 

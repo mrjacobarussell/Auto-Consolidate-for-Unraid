@@ -1,9 +1,17 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.2.0)
-VERSION="4.2.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v4.2.1)
+VERSION="4.2.1"
 # --- Version Notes ---
+# v4.2.1: FIX - get_disk_paths() only ever checked /mnt/disk* and the single
+#         hardcoded /mnt/cache, so any additional named pool (e.g. a second
+#         pool called "zrust") was invisible: never scanned as a source of
+#         existing fragments, never usable as a consolidation destination.
+#         Now discovers every configured pool read-only from
+#         /boot/config/pools/*.cfg, falling back to /mnt/cache alone if that
+#         directory isn't present (older unRAID releases pre-multi-pool).
+#
 # v4.2.0: FEATURE - Interactive Mode now asks "Try to consolidate N folder(s)
 #         to one drive?" right after folder selection, before any disk
 #         scanning begins (Enter = Yes; No cancels cleanly).
@@ -115,17 +123,38 @@ BLUE='\033[0;34m'
 # ------------------------------
 
 # --- Helper: Build disk path array ---
-# Populates a nameref array with all valid /mnt/disk* and /mnt/cache paths.
+# Populates a nameref array with all array disks (/mnt/disk*) plus every configured
+# pool (cache, and any additional named pool like /mnt/zrust), discovered read-only
+# from /boot/config/pools/*.cfg so custom pool names beyond "cache" are never missed.
+# Falls back to just /mnt/cache if the pools config dir isn't present/readable.
 # Usage: get_disk_paths my_array
 get_disk_paths() {
     local -n _out_array="$1"
     _out_array=()
     local d_path
-    for d_path in /mnt/disk{1..99} /mnt/cache; do
+
+    for d_path in /mnt/disk{1..99}; do
         if [ -d "$d_path" ]; then
             _out_array+=("$d_path")
         fi
     done
+
+    local pool_cfg pool_name found_pool_cfg=false
+    if [ -d /boot/config/pools ]; then
+        for pool_cfg in /boot/config/pools/*.cfg; do
+            [ -e "$pool_cfg" ] || continue
+            found_pool_cfg=true
+            pool_name=$(basename "$pool_cfg" .cfg)
+            d_path="/mnt/$pool_name"
+            if [ -d "$d_path" ]; then
+                _out_array+=("$d_path")
+            fi
+        done
+    fi
+
+    if [ "$found_pool_cfg" = false ] && [ -d /mnt/cache ]; then
+        _out_array+=("/mnt/cache")
+    fi
 }
 
 usage(){
