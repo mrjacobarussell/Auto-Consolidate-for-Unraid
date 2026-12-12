@@ -1,9 +1,22 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.3.1)
-VERSION="5.3.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.4.0)
+VERSION="5.4.0"
 # --- Version Notes ---
+# v5.4.0: FEATURE - Archive rebalancing. A folder already on a single disk
+#         used to be invisible to the scanner ("already consolidated,
+#         nothing to do") even if that disk was wrong for it. Now an
+#         off-air show sitting on a normal disk (not yet on an archive
+#         disk) gets picked back up and replanned onto an archive disk,
+#         same as any fragmented folder. Deliberately one-directional:
+#         active shows already on an archive disk are never chased back
+#         off - that's left to unRAID's own native per-share Excluded
+#         Disks setting (exclude the archive disk from any share with
+#         active content, so new/active writes never land there to begin
+#         with; this script's off-air routing still reaches it directly,
+#         bypassing the share-level exclusion on purpose).
+#
 # v5.3.1: FIX - TMDB classification only accepted a classic v3 API key
 #         (?api_key= query param). A v4 Read Access Token (the long JWT
 #         TMDB's own site now shows first) was sent the same way and
@@ -1092,6 +1105,42 @@ is_consolidated() {
     fi
 }
 
+# Returns 0 if an already-consolidated (single-disk) folder is an off-air show
+# that isn't on an archive disk yet, while archive disks are configured. Only
+# moves in this one direction - off-air onto archive - never chases active
+# shows off an archive disk; that's left to unRAID's own native per-share
+# Excluded Disks setting (keeps new/active writes off it in the first place).
+# Only call this once is_consolidated has already confirmed a single disk holds it.
+needs_archive_rebalance() {
+    local share_component="$1"
+    if [ -z "${ARCHIVE_DISKS:-}" ]; then
+        return 1
+    fi
+
+    local disk_paths=()
+    get_disk_paths disk_paths
+    local current_disk="" d_path
+    for d_path in "${disk_paths[@]}"; do
+        if [ -d "$d_path/$share_component" ]; then
+            if [ -n "$(find "$d_path/$share_component" -mindepth 1 -type f 2>/dev/null | head -n 1)" ]; then
+                current_disk="${d_path#/mnt/}"
+                break
+            fi
+        fi
+    done
+    if [ -z "$current_disk" ]; then
+        return 1
+    fi
+
+    if ! folder_is_offair "$(basename "$share_component")"; then
+        return 1
+    fi
+    if is_archive_disk "$current_disk"; then
+        return 1
+    fi
+    return 0
+}
+
 # Function to display fragmentation information for a selected folder
 display_folder_fragmentation_info() {
     local share_component="$1"
@@ -1468,7 +1517,7 @@ interactive_consolidation() {
         fi
         local share_component="${BASE_SHARE#/mnt/user/}/$folder_name"
         if [ "$filter_consolidated" = true ]; then
-            if ! is_consolidated "$share_component"; then
+            if ! is_consolidated "$share_component" || needs_archive_rebalance "$share_component"; then
                 display_folders+=("$folder_name")
             fi
         else
@@ -2004,13 +2053,17 @@ auto_plan_and_execute() {
         fi
 
         # --- Check if folder is already consolidated ---
-        if is_consolidated "$share_component"; then
+        if is_consolidated "$share_component" && ! needs_archive_rebalance "$share_component"; then
             if [ "$scan_verbosity_mode" -eq 1 ]; then
                 printf "%b\n" "${YELLOW}  [SKIP]: '${share_component}' (Size: $(numfmt --to=iec --from-unit=1K $folder_size)) - Already consolidated.${RESET}"
             elif [ "$scan_verbosity_mode" -eq 3 ]; then
                 printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"
             fi
             continue
+        elif [ "$scan_verbosity_mode" -ne 3 ]; then
+            if is_consolidated "$share_component"; then
+                printf "%b\n" "${YELLOW}  [REBALANCE]: '${share_component}' is off-air and not yet on an archive disk - replanning.${RESET}"
+            fi
         fi
 
         # Get total size across all disk fragments for this folder

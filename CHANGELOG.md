@@ -4,7 +4,16 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.3.1] (Latest)
+## [5.4.0] (Latest)
+
+### ✨ Added
+-   **Archive rebalancing.** A folder already on a single disk used to be invisible to the scanner ("already consolidated, nothing to do") even if that disk was wrong for it. Now an off-air show sitting on a normal disk (not yet on an archive disk) gets picked back up and replanned onto an archive disk, same as any fragmented folder.
+-   Deliberately **one-directional**: active shows already on an archive disk are never chased back off — too much churn for too little benefit across a large active library. Prevention is left to unRAID's own native per-share **Excluded Disks** setting: exclude the archive disk from any share with active content, so new/active writes never land there in the first place. This script's off-air routing still reaches the disk directly, bypassing the share-level exclusion on purpose.
+-   Verified live: seeded a cached "Ended" status for a test folder sitting on a normal disk, ran a real consolidation, confirmed it was picked up and moved onto the archive disk.
+
+---
+
+## [5.3.1]
 
 ### 🩹 Fixed
 -   **TMDB classification only accepted a classic v3 API key.** A v4 Read Access Token (the long JWT TMDB's own site shows first now) was sent the same way (`?api_key=`) and rejected with `"Invalid API key"`. Now auto-detects the token's shape (a JWT contains two literal dots) and uses an `Authorization: Bearer` header for v4 tokens automatically — both formats work with no user-facing config difference. Verified live against the real TMDB API with an actual v4 token.
