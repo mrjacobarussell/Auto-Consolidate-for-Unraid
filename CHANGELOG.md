@@ -4,7 +4,13 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [4.3.1] (Latest)
+## [5.0.0] (Latest)
+
+Version bump marking the current stable release after the full v4.x fix/feature series (multi-pool support, read-only share config check, letter filter, disk exclusions, Pushover/email reports, arrow-key folder picker, and the tput/`set -e` crash fixes). No functional changes from v4.3.1. Canonical script file renamed `consld8-auto-v4.sh` → `consld8-auto-v5.sh`; old file moved to `archive/`.
+
+---
+
+## [4.3.1]
 
 ### 🩹 Fixed
 -   **Critical: the arrow-key folder picker could crash on open.** `tput lines` can exit non-zero (e.g. an unrecognized `$TERM` in some SSH/User Scripts sessions) — confirmed live on a real run, right after `"Scanning for subfolders..."`. Under `set -e` this killed the script the instant the picker opened. Guarded the assignment so a failing `tput` falls back to a 24-line default instead of aborting.

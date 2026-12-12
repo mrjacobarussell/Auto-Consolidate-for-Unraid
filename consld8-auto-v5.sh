@@ -1,0 +1,1773 @@
+#!/bin/bash
+set -e # Exit immediately if a command exits with a non-zero status.
+set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.0.0)
+VERSION="5.0.0"
+# --- Version Notes ---
+# v5.0.0: Version bump marking the current stable release after the full
+#         v4.x fix/feature series (multi-pool support, read-only share
+#         config check, letter filter, disk exclusions, Pushover/email
+#         reports, arrow-key folder picker, and the tput/set-e crash
+#         fixes). No functional changes from v4.3.1.
+#
+# v4.3.1: FIX - `tput lines` can exit non-zero (e.g. unrecognized $TERM in
+#         some SSH/User-Scripts sessions), which under 'set -e' killed the
+#         script the instant the arrow-key folder picker opened. Guarded
+#         the assignment so a failing tput falls back to a 24-line default
+#         instead of aborting.
+#         FEATURE - Version banner now prints on every run, in every mode
+#         (including -C), before anything else.
+#
+# v4.3.0: FEATURE - Interactive folder picker is now a real arrow-key UI:
+#         Up/Down moves a highlighted cursor, Space toggles the highlighted
+#         folder, Enter confirms. Typed input (numbers/ranges/lists/A/D)
+#         still works exactly as before — just start typing a digit, comma,
+#         or dash and it switches to line-entry mode until you press Enter.
+#         Runs in the terminal's alternate screen buffer so a 600-folder
+#         list redraws in place instead of flooding scrollback, with a
+#         scrolling viewport ("N more above/below") sized to the terminal.
+#         Folder size and fragmented/consolidated status are now computed
+#         once up front and cached, instead of re-running du/find on every
+#         single keypress — redraws are instant even on large shares.
+#         Added a status icon per folder (fragmented vs. already on one
+#         disk) and unicode box-drawing borders around the picker panel.
+#
+# v4.2.1: FIX - get_disk_paths() only ever checked /mnt/disk* and the single
+#         hardcoded /mnt/cache, so any additional named pool (e.g. a second
+#         pool called "zrust") was invisible: never scanned as a source of
+#         existing fragments, never usable as a consolidation destination.
+#         Now discovers every configured pool read-only from
+#         /boot/config/pools/*.cfg, falling back to /mnt/cache alone if that
+#         directory isn't present (older unRAID releases pre-multi-pool).
+#
+# v4.2.0: FEATURE - Interactive Mode now asks "Try to consolidate N folder(s)
+#         to one drive?" right after folder selection, before any disk
+#         scanning begins (Enter = Yes; No cancels cleanly).
+#         FEATURE - Both modes now read unRAID's own share config
+#         (/boot/config/shares/<Share>.cfg, read-only) and print the
+#         share's actual Allocation Method + Split Level, warning (never
+#         blocking) if they're not set to resist re-fragmentation
+#         (Allocation != High-water, or Split Level 0/unset).
+#
+# v4.1.0: FEATURE - New -n <spec> flag (and an interactive prompt when not
+#         passed) restricts which folders are listed/planned by first letter.
+#         Accepts single letters, ranges, and comma lists: 'A-C', 'A,B,D',
+#         mixed 'A-C,F'. Use '#' to include/exclude names that don't start
+#         with A-Z. Works in both Interactive and Automatic modes.
+#         FEATURE - Per-share disk exclusions, configured via -C, mirroring
+#         unRAID's own per-share Included/Excluded disks: a disk marked
+#         excluded for a share is never chosen as a NEW destination, but
+#         fragments already sitting on it are still merged off of it onto an
+#         allowed disk. Stored in .consld8.conf as EXCLUDE_DISKS__<SHARE>.
+#
+# v4.0.0: FIX - Critical: several '[ cond ] && cmd' statements were the last
+#         command run in a loop/function body. On some bash builds (confirmed
+#         on bash 5.3) this silently triggers 'set -e' and kills the script
+#         with no error message, right after "Scanning initial disk state...".
+#         Converted every such statement to an explicit if-block, and added
+#         'set -o errtrace' plus a global ERR trap so any future failure
+#         prints the exact line/command/exit code instead of dying silently.
+#         FEATURE - Startup banner: every run now prints the full usage/flags
+#         list and states its current mode (dry-run vs force) with a
+#         Ctrl+C-to-cancel reminder before any scanning begins.
+#         FEATURE - Interactive folder selection now accepts ranges and comma
+#         lists in one entry (e.g. '1-6', '1,3,5', or mixed '1-3,6'), toggling
+#         all of them at once instead of one redraw per selection.
+#         FEATURE - The 'Proceed with consolidation?' confirmation now
+#         defaults to Yes on a bare Enter.
+#         FEATURE - A trailing positional path argument now works as a
+#         shorthand for -L (e.g. 'consld8-auto -a -f /mnt/user/TVSHOWS').
+#         FEATURE - Added -C (one-time setup wizard), -p (Pushover push
+#         notification), and -m (email report) flags. On a completed
+#         (non-dry-run) move, the report lists every folder moved and its
+#         destination disk, plus each disk's free space before vs. after.
+#         Settings are saved to a local .consld8.conf (chmod 600).
+#
+# v3.0.0: FEATURE - Interactive Mode now supports multi-folder toggle selection.
+#         - Toggle individual folders by number; press A to toggle all/none.
+#         - Press D when done selecting.
+#         - Auto-selects best destination disk per folder (same scoring as Auto Mode:
+#           file count priority, then free space fallback).
+#         - Displays full plan for review before any files move.
+#         - Extracted init_disk_state() and find_best_disk_for_folder() helpers,
+#           shared between Interactive and Auto modes.
+#
+# v2.2.0: FIX - Comprehensive fix for folder names containing spaces.
+#         - Replaced all brace-expanded disk loops (/mnt/{disk*,cache}) with a
+#           helper function (get_disk_paths) that returns a pre-built array,
+#           ensuring variable expansion with spaces is always safe.
+#         - Replaced all 'find | while read' patterns with 'find -print0 | while
+#           IFS= read -r -d ""' to safely handle spaces and special characters
+#           in folder names throughout the script.
+#         - Ensured all path variables used in commands are consistently quoted.
+#
+# v2.1.1: FIX - Corrected a syntax error (line 170) in the 'is_consolidated'
+#         function where the 'if' statement was not closed with 'fi', causing
+#         the script to fail on execution.
+#
+# v2.1.0: ENHANCEMENT - Added flag -s <GB> to non-interactively set the minimum
+#         free space Safety Buffer in Gigabytes, overriding the default. Input
+#         validation ensures a positive integer is provided.
+#
+# v2.0.0: MAJOR RELEASE - Added full support for non-interactive execution (Cron/Automation).
+#         - New Flag: -L <path> to non-interactively set the base share path (e.g., /mnt/user/TVSHOWS).
+#         - Logic Update: When both -a (Automatic Mode) and -L are provided, the script
+#           now bypasses all interactive prompts (Share Selection, Safety Margin, and
+#           Scan Verbosity), using script defaults for true non-interactive execution.
+#
+# v1.2.2: Fixed a color error in 'Progress Only' (Mode 3) scan output where the
+#         ANSI reset code ('\033[0m') was printing literally due to incorrect
+#         printf formatting. The progress line is now correctly formatted.
+#
+# v1.2.1: Implemented the 'Progress Only' (Mode 3) scan verbosity option for
+#         Automatic Mode, which displays only a real-time folder count during
+#         the scan phase, hiding detailed planning output.
+#
+# v1.1.0: Enhanced the Dry Run Clarity message in execute_move to explicitly
+#         remind the user that the -f flag is required at script start to
+#         perform actual file movement. Also corrected the 'shopt -s nullglob'
+#         syntax in the script's header.
+#
+# v1.0.3: Minor bug fixes for handling base share paths with trailing slashes.
+#
+# v1.0.2: Minor logic updates and cleanup, ensuring better robustness in find/du commands.
+#
+# v1.0.1: Initial release with Interactive (-I) and Auto Planning (-a) modes.
+# -------------------
+# --- Configuration & Constants ---
+# Default settings
+DEFAULT_SAFETY_BUFFER_GB="200"
+BASE_SHARE="/mnt/user/TVSHOWS"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_FILE="$SCRIPT_DIR/.consld8.conf"
+# ---------------------------------
+# --- ANSI Color Definitions ---
+RESET='\033[0m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+RED='\033[0;31m'
+CYAN='\033[0;36m'
+BLUE='\033[0;34m'
+# ------------------------------
+
+# --- Helper: Build disk path array ---
+# Populates a nameref array with all array disks (/mnt/disk*) plus every configured
+# pool (cache, and any additional named pool like /mnt/zrust), discovered read-only
+# from /boot/config/pools/*.cfg so custom pool names beyond "cache" are never missed.
+# Falls back to just /mnt/cache if the pools config dir isn't present/readable.
+# Usage: get_disk_paths my_array
+get_disk_paths() {
+    local -n _out_array="$1"
+    _out_array=()
+    local d_path
+
+    for d_path in /mnt/disk{1..99}; do
+        if [ -d "$d_path" ]; then
+            _out_array+=("$d_path")
+        fi
+    done
+
+    local pool_cfg pool_name found_pool_cfg=false
+    if [ -d /boot/config/pools ]; then
+        for pool_cfg in /boot/config/pools/*.cfg; do
+            [ -e "$pool_cfg" ] || continue
+            found_pool_cfg=true
+            pool_name=$(basename "$pool_cfg" .cfg)
+            d_path="/mnt/$pool_name"
+            if [ -d "$d_path" ]; then
+                _out_array+=("$d_path")
+            fi
+        done
+    fi
+
+    if [ "$found_pool_cfg" = false ] && [ -d /mnt/cache ]; then
+        _out_array+=("/mnt/cache")
+    fi
+}
+
+usage(){
+cat << EOF
+consld8-auto v$VERSION
+usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-p|-m|-C] [base_share_path]
+This script has two modes:
+1. Interactive Mode (Requires -I flag): Toggle-select folders; auto-picks best destination disk per folder.
+2. Automatic Mode (Requires -a flag): Scans all folders and generates an optimized move plan.
+options:
+  -h      Display this usage information.
+  -t      Perform a test run (Dry Run). No files will be moved.
+  -f      Override test mode and force valid moves to be performed.
+  -v      Print more information (recommended for auto mode).
+  -a      *** Run in FULL AUTOMATIC PLANNING MODE ***
+  -I      *** Run in INTERACTIVE MODE (Explicitly selected) ***
+  -L <path> Set the base share path (e.g., /mnt/user/TVSHOWS) non-interactively.
+            REQUIRED for non-interactive cron execution with -a.
+            (A trailing positional path argument, e.g. '-a -f /mnt/user/TVSHOWS', works the same way.)
+  -s <GB>   Sets the required minimum Safety Buffer in Gigabytes (GB). Overrides default (${DEFAULT_SAFETY_BUFFER_GB} GB).
+  -n <spec> Restrict folders by first letter, non-interactively. Accepts single letters,
+            ranges, and '#' for names not starting A-Z, comma-separated (e.g. 'A-C', 'A,B,D', 'A-C,#').
+  -p        Send a Pushover notification report when the run finishes moving files.
+  -m        Send an email report when the run finishes moving files.
+  -C        One-time setup wizard: configure Pushover/email report settings and/or
+            per-share disk exclusions (disks a share may never be consolidated onto), then exit.
+EOF
+}
+# Set shell options
+shopt -s nullglob
+if [ ${DEBUG:=0} -gt 0 ]; then set -x; fi
+
+# Trap any command that triggers 'set -e' so a failure is never silent.
+trap 'printf "%b\n" "${RED}[FATAL] Aborted at line ${LINENO}: command \"${BASH_COMMAND}\" exited with status $?.${RESET}" >&2' ERR
+
+# Always restore the terminal (cursor visible, back out of any alternate screen buffer)
+# on exit, even if the arrow-key folder picker below is interrupted mid-draw.
+trap 'printf "\033[?25h\033[?1049l" 2>/dev/null' EXIT
+# --- Variables ---
+verbose=1
+dry_run=true      # Default to safety (Test mode)
+auto_mode=false
+mode_set_by_arg=false
+share_set_by_arg=false
+safety_set_by_arg=false
+SAFETY_BUFFER_GB="${DEFAULT_SAFETY_BUFFER_GB}"
+ACTIVE_MIN_FREE_KB=0
+SCRIPT_VERSION="$VERSION"
+send_pushover=false
+send_mail=false
+run_setup_wizard=false
+LETTER_FILTER_SPEC=""
+letter_filter_set_by_arg=false
+# -------------------
+# --- Argument Parsing ---
+while getopts "htfvaIL:s:n:pmC" opt; do
+  case "$opt" in
+    h)
+      usage
+      exit 0
+      ;;
+    t)
+      dry_run=true
+      ;;
+    f)
+      dry_run=false
+      ;;
+    v)
+      verbose=$((verbose + 1))
+      ;;
+    a)
+      auto_mode=true
+      mode_set_by_arg=true
+      ;;
+    I)
+      auto_mode=false
+      mode_set_by_arg=true
+      ;;
+    L)
+      if [ -d "$OPTARG" ]; then
+          BASE_SHARE="${OPTARG%/}"
+          share_set_by_arg=true
+      else
+          printf "%b\n" "${RED}Error: Path provided with -L ('$OPTARG') is not a valid directory. Exiting.${RESET}" >&2
+          exit 1
+      fi
+      ;;
+    s)
+      if [[ "$OPTARG" =~ ^[0-9]+$ ]] && (( OPTARG > 0 )); then
+          SAFETY_BUFFER_GB="$OPTARG"
+          safety_set_by_arg=true
+      else
+          printf "%b\n" "${RED}Error: -s flag requires a positive integer value in Gigabytes. Exiting.${RESET}" >&2
+          exit 1
+      fi
+      ;;
+    n)
+      LETTER_FILTER_SPEC="$OPTARG"
+      letter_filter_set_by_arg=true
+      ;;
+    p)
+      send_pushover=true
+      ;;
+    m)
+      send_mail=true
+      ;;
+    C)
+      run_setup_wizard=true
+      ;;
+    *)
+      printf "%b\n" "${YELLOW}Unknown option (ignored): -$OPTARG${RESET}" >&2
+      ;;
+  esac
+done
+shift $((OPTIND-1))
+
+# Allow a trailing positional path as a shorthand for -L (e.g. 'consld8-auto -a -f /mnt/user/TVSHOWS').
+if [ "$share_set_by_arg" = false ] && [ $# -ge 1 ]; then
+    if [ -d "$1" ]; then
+        BASE_SHARE="${1%/}"
+        share_set_by_arg=true
+    else
+        printf "%b\n" "${RED}Error: Path argument '$1' is not a valid directory. Exiting.${RESET}" >&2
+        exit 1
+    fi
+fi
+
+# Load saved Pushover/email settings, if configured via -C.
+if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$CONFIG_FILE"
+fi
+
+# Version banner: always prints first, in every mode (including -C), before anything else.
+printf "%b\n" "${CYAN}consld8-auto v${VERSION}${RESET}"
+
+# --- Startup Banner: show usage and current run mode before any scanning (skipped for -C setup) ---
+if [ "$run_setup_wizard" = false ]; then
+    usage
+    echo ""
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" "${YELLOW}>> Running in PLAN ONLY mode (dry run). No files will move.${RESET}"
+        printf "%b\n" "${YELLOW}>> To let it continue as a plan-only run, do nothing — it proceeds automatically.${RESET}"
+        printf "%b\n" "${YELLOW}>> To execute moves instead: press Ctrl+C now, then relaunch with the -f flag.${RESET}"
+    else
+        printf "%b\n" "${GREEN}>> Running with -f: moves WILL be executed on disk.${RESET}"
+        printf "%b\n" "${YELLOW}>> To cancel: press Ctrl+C now, then relaunch without -f (or with -t) for a plan-only run.${RESET}"
+    fi
+    echo ""
+fi
+
+# --- Helper Functions ---
+
+# --- One-time wizard: configure Pushover and/or email report settings ---
+configure_notifications() {
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}   consld8-auto Notification Setup (one-time)    ${RESET}"
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    echo "Settings are saved to: $CONFIG_FILE"
+    echo ""
+
+    local cfg_pushover_user="" cfg_pushover_token="" cfg_mail_to=""
+    if [ -f "$CONFIG_FILE" ]; then
+        # shellcheck disable=SC1090
+        source "$CONFIG_FILE"
+        cfg_pushover_user="${PUSHOVER_USER_KEY:-}"
+        cfg_pushover_token="${PUSHOVER_API_TOKEN:-}"
+        cfg_mail_to="${MAIL_TO:-}"
+    fi
+
+    local pushover_status mail_status
+    if [ -n "$cfg_pushover_user" ]; then pushover_status="configured"; else pushover_status="not set"; fi
+    if [ -n "$cfg_mail_to" ]; then mail_status="$cfg_mail_to"; else mail_status="not set"; fi
+
+    printf "%b\n" "${CYAN}--- Pushover (current: ${BLUE}${pushover_status}${RESET}${CYAN}) ---${RESET}"
+    read -r -p "Configure/update Pushover? (y/n): " setup_pushover_choice
+    case "$setup_pushover_choice" in
+        [Yy]*)
+            read -r -p "Pushover User Key: " cfg_pushover_user
+            read -r -p "Pushover API/App Token: " cfg_pushover_token
+            if [ -n "$cfg_pushover_user" ] && [ -n "$cfg_pushover_token" ]; then
+                printf "%b\n" "${CYAN}Sending test Pushover notification...${RESET}"
+                local test_resp
+                test_resp=$(curl -s --form-string "token=$cfg_pushover_token" --form-string "user=$cfg_pushover_user" --form-string "title=consld8-auto" --form-string "message=Test notification - setup successful." https://api.pushover.net/1/messages.json)
+                if [[ "$test_resp" == *'"status":1'* ]]; then
+                    printf "%b\n" "${GREEN}Pushover test sent successfully.${RESET}"
+                else
+                    printf "%b\n" "${RED}Pushover test failed. Response: $test_resp${RESET}"
+                fi
+            fi
+            ;;
+    esac
+    echo ""
+
+    printf "%b\n" "${CYAN}--- Email Reports (current: ${BLUE}${mail_status}${RESET}${CYAN}) ---${RESET}"
+    read -r -p "Configure/update email reports? (y/n): " setup_mail_choice
+    case "$setup_mail_choice" in
+        [Yy]*)
+            read -r -p "Send report emails to address: " cfg_mail_to
+            if [ -n "$cfg_mail_to" ]; then
+                if command -v mail >/dev/null 2>&1; then
+                    printf "%b\n" "${CYAN}Sending test email...${RESET}"
+                    if echo "Test email - consld8-auto setup successful." | mail -s "consld8-auto: Test Email" "$cfg_mail_to"; then
+                        printf "%b\n" "${GREEN}Test email sent (check inbox/spam).${RESET}"
+                    else
+                        printf "%b\n" "${RED}Test email failed to send via the 'mail' command.${RESET}"
+                    fi
+                else
+                    printf "%b\n" "${YELLOW}WARNING: 'mail' command not found on this system. Install mailx/ssmtp/msmtp for email reports to work. Saving address anyway.${RESET}"
+                fi
+            fi
+            ;;
+    esac
+    echo ""
+
+    printf "%b\n" "${CYAN}--- Disk Exclusions (optional) ---${RESET}"
+    echo "Prevent specific disks from ever being chosen as a NEW destination for a share's"
+    echo "consolidated folders — like unRAID's own per-share Included/Excluded disks."
+    echo "(Fragments already sitting on an excluded disk still get merged OFF of it onto an allowed one.)"
+    local cfg_avail_disks=() cfg_avail_names=() cfg_ad
+    get_disk_paths cfg_avail_disks
+    for cfg_ad in "${cfg_avail_disks[@]}"; do cfg_avail_names+=("${cfg_ad#/mnt/}"); done
+    echo "Available disks: ${cfg_avail_names[*]}"
+    echo ""
+
+    while true; do
+        read -r -p "Configure exclusions for a share? (y/n): " add_excl_choice
+        case "$add_excl_choice" in
+            [Yy]*)
+                read -r -p "Share path (e.g. /mnt/user/TVSHOWS): " excl_share_path
+                if [ ! -d "$excl_share_path" ]; then
+                    printf "%b\n" "${RED}'$excl_share_path' is not a valid directory. Skipping.${RESET}"
+                    continue
+                fi
+                local excl_key excl_varname excl_current
+                excl_key=$(get_exclude_key_for_share "$excl_share_path")
+                excl_varname="EXCLUDE_DISKS__${excl_key}"
+                excl_current="${!excl_varname:-}"
+                printf "%b\n" "Current exclusions for ${BLUE}$(basename "$excl_share_path")${RESET}: ${YELLOW}${excl_current:-none}${RESET}"
+                read -r -p "Disks to exclude, comma-separated (e.g. disk1,disk2), or blank to clear: " excl_input
+
+                local excl_tokens=() excl_valid=() excl_bad=()
+                IFS=',' read -r -a excl_tokens <<< "$excl_input"
+                local excl_tok excl_found excl_ad
+                for excl_tok in "${excl_tokens[@]}"; do
+                    excl_tok="$(echo "$excl_tok" | tr -d '[:space:]')"
+                    [ -z "$excl_tok" ] && continue
+                    excl_found=false
+                    for excl_ad in "${cfg_avail_names[@]}"; do
+                        if [ "$excl_ad" = "$excl_tok" ]; then excl_found=true; break; fi
+                    done
+                    if [ "$excl_found" = true ]; then
+                        excl_valid+=("$excl_tok")
+                    else
+                        excl_bad+=("$excl_tok")
+                    fi
+                done
+                if [ ${#excl_bad[@]} -gt 0 ]; then
+                    printf "%b\n" "${YELLOW}Warning: ignoring unknown disk name(s): ${excl_bad[*]}${RESET}"
+                fi
+
+                local excl_joined
+                excl_joined=$(IFS=,; echo "${excl_valid[*]}")
+                declare -g "$excl_varname=$excl_joined"
+                if [ -n "$excl_joined" ]; then
+                    printf "%b\n" "${GREEN}Saved: $(basename "$excl_share_path") excluded from: $excl_joined${RESET}"
+                else
+                    printf "%b\n" "${YELLOW}Cleared exclusions for $(basename "$excl_share_path").${RESET}"
+                fi
+                echo ""
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    {
+        echo "# consld8-auto notification config - generated by -C setup"
+        echo "PUSHOVER_USER_KEY=\"${cfg_pushover_user}\""
+        echo "PUSHOVER_API_TOKEN=\"${cfg_pushover_token}\""
+        echo "MAIL_TO=\"${cfg_mail_to}\""
+        echo ""
+        echo "# Disk exclusions per share (key = sanitized share folder name)"
+        local excl_var
+        for excl_var in $(compgen -v "EXCLUDE_DISKS__" 2>/dev/null | sort); do
+            printf '%s="%s"\n' "$excl_var" "${!excl_var}"
+        done
+    } > "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
+
+    echo ""
+    printf "%b\n" "${GREEN}Saved to $CONFIG_FILE${RESET}"
+    printf "%b\n" "${CYAN}Use -p on future runs to send Pushover notifications, and/or -m to send email reports.${RESET}"
+}
+
+# --- Send a Pushover push notification. Requires PUSHOVER_USER_KEY/PUSHOVER_API_TOKEN from CONFIG_FILE. ---
+send_pushover_notification() {
+    local title="$1" message="$2"
+    if [ -z "${PUSHOVER_USER_KEY:-}" ] || [ -z "${PUSHOVER_API_TOKEN:-}" ]; then
+        printf "%b\n" "${YELLOW}Pushover requested (-p) but not configured. Run with -C to set up.${RESET}" >&2
+        return 1
+    fi
+    curl -s --form-string "token=$PUSHOVER_API_TOKEN" --form-string "user=$PUSHOVER_USER_KEY" \
+        --form-string "title=$title" --form-string "message=$message" \
+        https://api.pushover.net/1/messages.json > /dev/null
+}
+
+# --- Send an email report via the local 'mail' command. Requires MAIL_TO from CONFIG_FILE. ---
+send_mail_report() {
+    local subject="$1" body="$2"
+    if [ -z "${MAIL_TO:-}" ]; then
+        printf "%b\n" "${YELLOW}Mail report requested (-m) but not configured. Run with -C to set up.${RESET}" >&2
+        return 1
+    fi
+    if ! command -v mail >/dev/null 2>&1; then
+        printf "%b\n" "${YELLOW}Mail report requested (-m) but the 'mail' command was not found.${RESET}" >&2
+        return 1
+    fi
+    echo "$body" | mail -s "$subject" "$MAIL_TO"
+}
+
+# --- Snapshot free space (KB) per disk into the nameref array passed as $1 ---
+snapshot_disk_free() {
+    local -n _snap="$1"
+    _snap=()
+    local snap_paths=()
+    get_disk_paths snap_paths
+    local p dname free
+    for p in "${snap_paths[@]}"; do
+        dname="${p#/mnt/}"
+        free=$(df -P "$p" 2>/dev/null | tail -1 | awk '{ print $4 }')
+        if ! [[ "$free" =~ ^[0-9]+$ ]]; then free=0; fi
+        _snap["$dname"]="$free"
+    done
+}
+
+# --- Build REPORT_SUMMARY (short, Pushover) and REPORT_FULL (detailed, email) from a completed move plan ---
+# Args: $1=nameref pre-move free-space assoc array, $2=nameref post-move free-space assoc array,
+#       $3=nameref plan array ("share_component|disk" entries), $4=mode label string
+build_move_report() {
+    local -n _pre="$1"
+    local -n _post="$2"
+    local -n _plan="$3"
+    local mode_label="$4"
+
+    REPORT_FULL="consld8-auto Report (${mode_label})"$'\n'
+    REPORT_FULL+="Base Share: $BASE_SHARE"$'\n'
+    REPORT_FULL+="Folders moved: ${#_plan[@]}"$'\n\n'
+    REPORT_FULL+="--- Moves ---"$'\n'
+
+    local item src dest
+    for item in "${_plan[@]}"; do
+        src="${item%|*}"
+        dest="${item#*|}"
+        REPORT_FULL+="  $src -> $dest"$'\n'
+    done
+
+    REPORT_FULL+=$'\n'"--- Free Space (Before -> After) ---"$'\n'
+    local dname pre_kb post_kb pre_fmt post_fmt
+    for dname in "${!_pre[@]}"; do
+        pre_kb="${_pre[$dname]:-0}"
+        post_kb="${_post[$dname]:-0}"
+        pre_fmt=$(numfmt --to=iec --from-unit=1K "$pre_kb")
+        post_fmt=$(numfmt --to=iec --from-unit=1K "$post_kb")
+        REPORT_FULL+="  $dname: $pre_fmt -> $post_fmt"$'\n'
+    done
+
+    REPORT_SUMMARY="consld8-auto: ${#_plan[@]} folder(s) moved on $BASE_SHARE."
+}
+
+# --- Fire configured notification channels (-p / -m) after a real (non-dry-run) move run ---
+send_run_notifications() {
+    local subject="$1"
+    if [ "$send_pushover" = true ]; then
+        send_pushover_notification "$subject" "$REPORT_SUMMARY"
+    fi
+    if [ "$send_mail" = true ]; then
+        send_mail_report "$subject" "$REPORT_FULL"
+    fi
+}
+
+# --- Read-only check of unRAID's own share config (/boot/config/shares/<Share>.cfg) ---
+# Looks up Allocation method + Split Level for the share BASE_SHARE belongs to, and warns
+# (never blocks) if they're not set to protect against re-fragmentation after this script runs.
+check_unraid_share_config() {
+    local share_path="$1"
+    local share_name cfg_path
+    share_name=$(basename "$share_path")
+    cfg_path="/boot/config/shares/${share_name}.cfg"
+
+    if [ ! -f "$cfg_path" ]; then
+        cfg_path=$(find /boot/config/shares -maxdepth 1 -iname "${share_name}.cfg" 2>/dev/null | head -n 1)
+    fi
+
+    if [ -z "$cfg_path" ] || [ ! -r "$cfg_path" ]; then
+        return 0
+    fi
+
+    local allocator split_level
+    allocator=$(grep -m1 '^shareAllocator=' "$cfg_path" 2>/dev/null | cut -d'"' -f2)
+    split_level=$(grep -m1 '^shareSplitLevel=' "$cfg_path" 2>/dev/null | cut -d'"' -f2)
+
+    printf "%b\n" "${CYAN}--- unRAID Share Settings: ${BLUE}${share_name}${RESET}${CYAN} (read-only check) ---${RESET}"
+    printf "%b\n" "  Allocation Method: ${BLUE}${allocator:-not set}${RESET}"
+    printf "%b\n" "  Split Level: ${BLUE}${split_level:-0 / unrestricted}${RESET}"
+
+    local warned=false
+    if [ "$allocator" != "highwater" ]; then
+        printf "%b\n" "  ${YELLOW}WARNING: Allocation method is not 'High-water'. New writes may scatter across disks instead of filling one at a time.${RESET}"
+        warned=true
+    fi
+    if [ -z "$split_level" ] || [ "$split_level" = "0" ]; then
+        printf "%b\n" "  ${YELLOW}WARNING: Split Level is unrestricted — unRAID can re-split a folder this script just consolidated the next time a file is added to it.${RESET}"
+        warned=true
+    fi
+    if [ "$warned" = true ]; then
+        printf "%b\n" "  ${YELLOW}Recommended: set Allocation=High-water and Split Level>=1 for this share in unRAID's own Share settings.${RESET}"
+    else
+        printf "%b\n" "  ${GREEN}Looks good — this share is configured to resist re-fragmentation.${RESET}"
+    fi
+    echo ""
+}
+
+# --- Letter filter: restrict which folders are listed/planned by first letter ---
+# Spec syntax: single letters, ranges, and '#' (for names not starting A-Z), comma-separated.
+# Examples: "A-C", "A,B,D", "A-C,F,#". Empty spec = no filtering.
+LETTER_FILTER_ENABLED=false
+declare -A LETTER_FILTER_SET=()
+
+parse_letter_filter() {
+    local spec="$1"
+    LETTER_FILTER_SET=()
+    if [ -z "$spec" ]; then
+        LETTER_FILTER_ENABLED=false
+        return 0
+    fi
+
+    local upper_spec
+    upper_spec=$(echo "$spec" | tr '[:lower:]' '[:upper:]')
+    local tokens=()
+    IFS=',' read -r -a tokens <<< "$upper_spec"
+
+    local token had_valid=false
+    for token in "${tokens[@]}"; do
+        if [ "$token" = "#" ]; then
+            LETTER_FILTER_SET["#"]=1
+            had_valid=true
+        elif [[ "$token" =~ ^([A-Z])-([A-Z])$ ]]; then
+            local start_ord end_ord c o
+            start_ord=$(printf "%d" "'${BASH_REMATCH[1]}")
+            end_ord=$(printf "%d" "'${BASH_REMATCH[2]}")
+            if [ "$start_ord" -gt "$end_ord" ]; then
+                local _swap="$start_ord"; start_ord="$end_ord"; end_ord="$_swap"
+            fi
+            for (( o=start_ord; o<=end_ord; o++ )); do
+                c=$(printf "\\$(printf '%03o' "$o")")
+                LETTER_FILTER_SET["$c"]=1
+            done
+            had_valid=true
+        elif [[ "$token" =~ ^[A-Z]$ ]]; then
+            LETTER_FILTER_SET["$token"]=1
+            had_valid=true
+        else
+            printf "%b\n" "${RED}Warning: ignoring invalid letter filter token '$token'.${RESET}" >&2
+        fi
+    done
+
+    LETTER_FILTER_ENABLED="$had_valid"
+}
+
+# Returns 0 (match) if folder_name passes the active letter filter, or if no filter is active.
+folder_matches_letter_filter() {
+    local folder_name="$1"
+    if [ "$LETTER_FILTER_ENABLED" != true ]; then
+        return 0
+    fi
+    local first_char="${folder_name:0:1}"
+    first_char=$(echo "$first_char" | tr '[:lower:]' '[:upper:]')
+    if ! [[ "$first_char" =~ ^[A-Z]$ ]]; then
+        first_char="#"
+    fi
+    if [ -n "${LETTER_FILTER_SET[$first_char]:-}" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Interactive prompt to configure the letter filter when not set via -n.
+prompt_for_letter_filter() {
+    printf "%b\n" "${CYAN}--- Letter Filter ---${RESET}"
+    echo "Restrict folders by first letter? (e.g. 'A-C', 'A,B,D', 'A-C,#' for non-letter names too)"
+    read -r -p "Enter a filter, or press Enter to show all: " LETTER_FILTER_INPUT
+    parse_letter_filter "$LETTER_FILTER_INPUT"
+    if [ "$LETTER_FILTER_ENABLED" = true ]; then
+        printf "%b\n" "${YELLOW}Letter filter set: ${LETTER_FILTER_INPUT}${RESET}"
+    else
+        printf "%b\n" "${YELLOW}No letter filter — showing all folders.${RESET}"
+    fi
+    echo ""
+}
+
+# --- Per-share disk exclusions (configured via -C), similar to unRAID's own Included/Excluded disks ---
+# Stored in CONFIG_FILE as EXCLUDE_DISKS__<KEY>="disk1,disk2" where KEY is the sanitized share folder name.
+# Excluded disks are never chosen as a NEW destination; existing fragments already on one are still
+# merged off of it onto an allowed disk (same as unRAID's own exclusion semantics).
+get_exclude_key_for_share() {
+    local name
+    name=$(basename "$1")
+    printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_'
+}
+
+# Returns 0 if disk_name is excluded for share_path, 1 otherwise.
+is_disk_excluded_for_share() {
+    local disk_name="$1" share_path="$2"
+    local key varname list
+    key=$(get_exclude_key_for_share "$share_path")
+    varname="EXCLUDE_DISKS__${key}"
+    list="${!varname:-}"
+    if [ -z "$list" ]; then
+        return 1
+    fi
+    local d
+    local IFS=','
+    for d in $list; do
+        if [ "$d" = "$disk_name" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Function to check if a share component is consolidated (exists on 1 or fewer disks)
+# Argument 1: The share component path (e.g., TVSHOWS/ShowName) — may contain spaces
+is_consolidated() {
+    local share_component="$1"
+    local consolidated_disk_count=0
+    local disk_paths=()
+    get_disk_paths disk_paths
+
+    for d_path in "${disk_paths[@]}"; do
+        if [ -d "$d_path/$share_component" ]; then
+            if [ -n "$(find "$d_path/$share_component" -mindepth 1 -type f 2>/dev/null | head -n 1)" ]; then
+                consolidated_disk_count=$((consolidated_disk_count + 1))
+            fi
+        fi
+    done
+
+    if [ "$consolidated_disk_count" -le 1 ]; then
+        return 0 # Consolidated (True)
+    else
+        return 1 # Not consolidated (False)
+    fi
+}
+
+# Function to display fragmentation information for a selected folder
+display_folder_fragmentation_info() {
+    local share_component="$1"
+    local total_size=0
+    local fragment_count=0
+    local disk_paths=()
+    get_disk_paths disk_paths
+
+    printf "%b\n" "${CYAN}--- Current Fragmentation Status ---${RESET}"
+
+    for d_path in "${disk_paths[@]}"; do
+        local disk_name="${d_path#/mnt/}"
+        local full_path="$d_path/$share_component"
+
+        if [ -d "$full_path" ]; then
+            local folder_size_kb
+            folder_size_kb=$(du -s "$full_path" 2>/dev/null | cut -f 1)
+
+            if [ -n "$folder_size_kb" ] && [ "$folder_size_kb" -gt 0 ]; then
+                local formatted_size
+                formatted_size=$(numfmt --to=iec --from-unit=1K "$folder_size_kb")
+                printf "%b\n" "  -> ${GREEN}$disk_name${RESET} (${BLUE}$full_path${RESET}): ${YELLOW}$formatted_size${RESET}"
+                total_size=$((total_size + folder_size_kb))
+                fragment_count=$((fragment_count + 1))
+            fi
+        fi
+    done
+
+    if [ "$fragment_count" -eq 0 ]; then
+        printf "%b\n" "${YELLOW}Folder appears empty or consolidated to a location not checked.${RESET}"
+    else
+        local formatted_total_size
+        formatted_total_size=$(numfmt --to=iec --from-unit=1K "$total_size")
+        printf "%b\n" "${CYAN}Total Size across $fragment_count fragments: ${YELLOW}$formatted_total_size${RESET}"
+    fi
+    printf "%b\n" "${CYAN}------------------------------------${RESET}"
+    echo ""
+}
+
+# Function to safely execute rsync move
+execute_move() {
+    local src_dir_name="$1"
+    local dest_disk="$2"
+    local disk_paths=()
+    get_disk_paths disk_paths
+
+    printf "%b\n" "${CYAN}>> Preparing to move '${src_dir_name}' to disk '$dest_disk'...${RESET}"
+
+    local dest_path="/mnt/$dest_disk/$src_dir_name"
+
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" "   ${YELLOW}[DRY RUN] Would consolidate all fragments of '$src_dir_name' to '$dest_path'.${RESET}"
+        printf "%b\n" "   ${YELLOW}[DRY RUN] Would use rsync to move and remove source files. Use the -f flag at script start to perform actual moves.${RESET}"
+        return 0
+    fi
+
+    mkdir -p "$dest_path"
+
+    for d in "${disk_paths[@]}"; do
+        local source_path="$d/$src_dir_name"
+
+        if [ -d "$source_path" ] && [ "/mnt/$dest_disk" != "$d" ]; then
+            if [ $verbose -gt 0 ]; then printf "%b\n" "   Merging data from ${BLUE}$d${RESET}..."; fi
+            # Trailing slash on source copies *contents* of the directory
+            rsync -avh --remove-source-files "$source_path/" "$dest_path/"
+
+            if [ $? -eq 0 ]; then
+                find "$source_path" -type d -empty -delete
+                rmdir "$source_path" 2>/dev/null || true
+            else
+                printf "%b\n" "${RED}   WARNING: Rsync failed from '$source_path'. Skipping cleanup.${RESET}" >&2
+            fi
+        fi
+    done
+    printf "%b\n" "${GREEN}Move execution complete for '$src_dir_name'.${RESET}"
+}
+
+# Function for manual path entry
+configure_manual_base_share() {
+    while true; do
+        local prompt_str
+        printf -v prompt_str "Enter the base share path (e.g., /mnt/user/TVSHOWS). Current: %b: " "${BLUE}$BASE_SHARE${RESET}"
+        read -r -p "$prompt_str" NEW_BASE_SHARE_INPUT
+
+        if [ -z "$NEW_BASE_SHARE_INPUT" ]; then
+            printf "%b\n" "Using current base share: ${BLUE}$BASE_SHARE${RESET}"
+            break
+        fi
+
+        if [ -d "$NEW_BASE_SHARE_INPUT" ]; then
+            BASE_SHARE="${NEW_BASE_SHARE_INPUT%/}"
+            printf "%b\n" "Base Share set to: ${BLUE}$BASE_SHARE${RESET}"
+            break
+        else
+            printf "%b\n" "${RED}Error: '$NEW_BASE_SHARE_INPUT' is not a valid directory. Please try again.${RESET}" >&2
+        fi
+    done
+}
+
+# --- Share Selection Logic ---
+select_base_share() {
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}       Select Base Share for Consolidation       ${RESET}"
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+
+    local shares=()
+    # Use -print0 / read -d '' to safely handle share names with spaces
+    while IFS= read -r -d '' share_name; do
+        shares+=("$share_name")
+    done < <(find /mnt/user -maxdepth 1 -mindepth 1 -type d -not -name '@*' -printf '%P\0' 2>/dev/null | sort -z)
+
+    if [ ${#shares[@]} -eq 0 ]; then
+        printf "%b\n" "${YELLOW}WARNING: No user shares found in /mnt/user/. Proceeding with manual input.${RESET}"
+        configure_manual_base_share
+        return 0
+    fi
+
+    echo "Available Shares in /mnt/user/:"
+    local i=1
+    for share_name in "${shares[@]}"; do
+        printf "%b\n" "  ${GREEN}$i${RESET}) $share_name"
+        i=$((i + 1))
+    done
+    printf "%b\n" "  ${GREEN}L${RESET}) Enter a custom path manually."
+
+    while true; do
+        local prompt_str
+        printf -v prompt_str "Enter number of share or 'L' for custom path: "
+        read -r -p "$prompt_str" SELECTION
+
+        if [[ "$SELECTION" == "L" || "$SELECTION" == "l" ]]; then
+            configure_manual_base_share
+            break
+        fi
+        if [[ "$SELECTION" =~ ^[0-9]+$ ]] && [ "$SELECTION" -ge 1 ] && [ "$SELECTION" -le ${#shares[@]} ]; then
+            SELECTED_SHARE_NAME="${shares[$((SELECTION - 1))]}"
+            BASE_SHARE="/mnt/user/$SELECTED_SHARE_NAME"
+            printf "%b\n" "Base Share set to: ${BLUE}$BASE_SHARE${RESET}"
+            break
+        else
+            printf "%b\n" "${RED}Invalid selection. Please enter a number between 1 and ${#shares[@]}, or 'L'.${RESET}" >&2
+        fi
+    done
+    echo ""
+}
+
+# Function to prompt the user for the minimum free space safety margin in GB
+prompt_for_min_free_space() {
+    local default_gb="$SAFETY_BUFFER_GB"
+
+    printf "%b\n" "${CYAN}--- Safety Margin Configuration ---${RESET}"
+    printf "%b\n" "The current default minimum free space safety margin is ${BLUE}${default_gb} GB${RESET}."
+    printf "%b\n" "This script will ensure the destination disk has at least this much free space AFTER the move."
+
+    while true; do
+        local prompt_str
+        printf -v prompt_str "Enter a new minimum free space amount (in GB) or press Enter to use the default of %b GB: " "${GREEN}${default_gb}${RESET}"
+        read -r -p "$prompt_str" USER_INPUT_GB
+
+        if [ -z "$USER_INPUT_GB" ]; then
+            printf "%b\n" "Using current safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            return 0
+        fi
+        if [[ "$USER_INPUT_GB" =~ ^[1-9][0-9]*$ ]]; then
+            SAFETY_BUFFER_GB="$USER_INPUT_GB"
+            printf "%b\n" "Safety margin set to: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            return 0
+        else
+            printf "%b\n" "${RED}Invalid input. Please enter a positive whole number for GB or press Enter.${RESET}" >&2
+        fi
+    done
+}
+
+# --- Helper: Populate DISK_FREE and DISK_SHARE_USAGE associative arrays ---
+# Declares both arrays as global (-gA) so child functions can write to them reliably.
+# Uses global BASE_SHARE and ACTIVE_MIN_FREE_KB.
+init_disk_state() {
+    declare -gA DISK_FREE=()
+    declare -gA DISK_SHARE_USAGE=()
+    local disk_paths=()
+    get_disk_paths disk_paths
+    local share_path_relative="${BASE_SHARE#/mnt/user/}"
+
+    printf "%b\n" "Scanning initial disk state..."
+    for d_path in "${disk_paths[@]}"; do
+        local disk_name="${d_path#/mnt/}"
+        local current_free
+        current_free=$(df -P "$d_path" 2>/dev/null | tail -1 | awk '{ print $4 }')
+
+        if ! [[ "$current_free" =~ ^[0-9]+$ ]]; then
+            current_free=0
+            printf "%b\n" "${YELLOW}  WARNING: Failed to read free space for $disk_name. Assuming 0KB free.${RESET}"
+        fi
+
+        DISK_FREE["$disk_name"]="$current_free"
+
+        local current_share_usage=0
+        if [ -d "$d_path/$share_path_relative" ]; then
+            current_share_usage=$(du -s "$d_path/$share_path_relative" 2>/dev/null | cut -f 1)
+        fi
+        DISK_SHARE_USAGE["$disk_name"]="${current_share_usage:-0}"
+
+        if [ $verbose -gt 1 ]; then
+            printf "%b\n" "  $disk_name: Free=${BLUE}$(numfmt --to=iec --from-unit=1K ${DISK_FREE[$disk_name]})${RESET}, ShareUsed=${BLUE}$(numfmt --to=iec --from-unit=1K ${DISK_SHARE_USAGE[$disk_name]})${RESET}"
+        fi
+    done
+}
+
+# --- Helper: Find best destination disk for a share component ---
+# Uses DISK_FREE (pre-populated by init_disk_state) and ACTIVE_MIN_FREE_KB.
+# Result written to nameref variable passed as $2.
+# Returns 1 if no valid disk found.
+find_best_disk_for_folder() {
+    local share_component="$1"
+    local -n _best_disk_result="$2"
+    local disk_paths=()
+    get_disk_paths disk_paths
+
+    local TOTAL_FOLDER_SIZE=0
+    for d_path in "${disk_paths[@]}"; do
+        if [ -d "$d_path/$share_component" ]; then
+            local frag_size
+            frag_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
+            TOTAL_FOLDER_SIZE=$((TOTAL_FOLDER_SIZE + ${frag_size:-0}))
+        fi
+    done
+
+    local TEMP_CANDIDATES
+    TEMP_CANDIDATES=$(mktemp)
+
+    for d_path in "${disk_paths[@]}"; do
+        local disk_name="${d_path#/mnt/}"
+
+        if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
+            continue
+        fi
+
+        local current_folder_on_disk_size=0
+        if [ -d "$d_path/$share_component" ]; then
+            current_folder_on_disk_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
+        fi
+
+        local REQUIRED_SPACE=$((TOTAL_FOLDER_SIZE - ${current_folder_on_disk_size:-0}))
+        if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
+
+        local DFREE="${DISK_FREE[$disk_name]:-0}"
+        if [ "$((DFREE - REQUIRED_SPACE))" -lt "$ACTIVE_MIN_FREE_KB" ]; then
+            continue
+        fi
+
+        local CURRENT_FILE_COUNT=0
+        if [ -d "$d_path/$share_component" ]; then
+            CURRENT_FILE_COUNT=$(find "$d_path/$share_component" -type f 2>/dev/null | wc -l)
+        fi
+
+        printf "%s,%s,%s\n" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
+    done
+
+    _best_disk_result=""
+    if [ -s "$TEMP_CANDIDATES" ]; then
+        local TOP_CANDIDATE
+        TOP_CANDIDATE=$(sort -t, -k1,1nr -k2,2nr "$TEMP_CANDIDATES" | head -n 1)
+        _best_disk_result=$(echo "$TOP_CANDIDATE" | cut -d, -f3)
+    fi
+
+    rm -f "$TEMP_CANDIDATES"
+
+    if [ -z "$_best_disk_result" ]; then
+        return 1
+    fi
+    return 0
+}
+
+# --- Interactive Mode Logic ---
+interactive_consolidation() {
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}     UnRAID Consolidation Script (Interactive)   ${RESET}"
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" ">> MODE: ${YELLOW}DRY RUN (Test mode). Add -f to execute moves.${RESET}"
+    else
+        printf "%b\n" ">> MODE: ${GREEN}FORCE (Execution mode). Files WILL be moved.${RESET}"
+    fi
+    echo ""
+
+    check_unraid_share_config "$BASE_SHARE"
+
+    # Safety margin
+    if [ "$safety_set_by_arg" = false ]; then
+        prompt_for_min_free_space
+    else
+        printf "%b\n" "Safety margin set by -s flag: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+    fi
+    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
+    echo ""
+
+    local filter_consolidated=false
+
+    printf "%b\n" "${CYAN}--- Folder Filtering ---${RESET}"
+    echo "Do you want to exclude folders that are already consolidated (only on one disk)?"
+    printf "%b\n" "  ${GREEN}1${RESET}) Yes, only show fragmented folders (Recommended)."
+    printf "%b\n" "  ${GREEN}2${RESET}) No, show all folders (Consolidated and Fragmented)."
+
+    while true; do
+        read -r -p "Select filter option (1 or 2): " FILTER_SELECTION
+        case "$FILTER_SELECTION" in
+            1)
+                filter_consolidated=true
+                printf "%b\n" "${YELLOW}Filter set: Only Fragmented folders will be listed.${RESET}"
+                break
+                ;;
+            2)
+                filter_consolidated=false
+                printf "%b\n" "${YELLOW}Filter set: All folders will be listed.${RESET}"
+                break
+                ;;
+            *)
+                printf "%b\n" "${RED}Invalid selection. Please enter 1 or 2.${RESET}"
+                ;;
+        esac
+    done
+    echo ""
+
+    if [ "$letter_filter_set_by_arg" = true ]; then
+        parse_letter_filter "$LETTER_FILTER_SPEC"
+        if [ "$LETTER_FILTER_ENABLED" = true ]; then
+            printf "%b\n" "Letter filter set by -n flag: ${BLUE}${LETTER_FILTER_SPEC}${RESET}"
+        fi
+    else
+        prompt_for_letter_filter
+    fi
+
+    printf "%b\n" "Scanning for subfolders in ${BLUE}$BASE_SHARE${RESET}..."
+
+    local all_folders=()
+    # Use -print0 / read -d '' to safely handle folder names with spaces
+    while IFS= read -r -d '' folder_name; do
+        all_folders+=("$folder_name")
+    done < <(find "$BASE_SHARE" -mindepth 1 -maxdepth 1 -type d \
+        -not -name '.trash' \
+        -not -name '.recycle' \
+        -not -name '.Recycle' \
+        -printf '%P\0' | sort -z)
+
+    if [ ${#all_folders[@]} -eq 0 ]; then
+        printf "%b\n" "${RED}ERROR: No subdirectories found in '$BASE_SHARE'. Exiting.${RESET}" >&2
+        exit 1
+    fi
+
+    # Apply letter + consolidated filters to build the display list
+    local display_folders=()
+    for folder_name in "${all_folders[@]}"; do
+        if ! folder_matches_letter_filter "$folder_name"; then
+            continue
+        fi
+        local share_component="${BASE_SHARE#/mnt/user/}/$folder_name"
+        if [ "$filter_consolidated" = true ]; then
+            if ! is_consolidated "$share_component"; then
+                display_folders+=("$folder_name")
+            fi
+        else
+            display_folders+=("$folder_name")
+        fi
+    done
+
+    if [ ${#display_folders[@]} -eq 0 ]; then
+        printf "%b\n" "${GREEN}Success!${RESET} ${YELLOW}All folders are already consolidated. Nothing to do.${RESET}"
+        return 0
+    fi
+
+    # --- Toggle Selection UI ---
+    # toggled[i] = "true" | "false"
+    local toggled=()
+    for (( i=0; i<${#display_folders[@]}; i++ )); do
+        toggled[$i]="false"
+    done
+
+    # Precompute size + consolidation-status per folder ONCE — redraws just read these
+    # cached arrays instead of re-running du/find on every arrow key press.
+    local folder_size_fmt=() folder_status_icon=()
+    for (( i=0; i<${#display_folders[@]}; i++ )); do
+        local folder="${display_folders[$i]}"
+        local folder_size_kb
+        folder_size_kb=$(du -s "$BASE_SHARE/$folder" 2>/dev/null | cut -f 1)
+        folder_size_fmt[$i]=$(numfmt --to=iec --from-unit=1K "${folder_size_kb:-0}")
+        local share_component="${BASE_SHARE#/mnt/user/}/$folder"
+        if is_consolidated "$share_component"; then
+            folder_status_icon[$i]="${GREEN}●${RESET}"
+        else
+            folder_status_icon[$i]="${YELLOW}◐${RESET}"
+        fi
+    done
+
+    local total=${#display_folders[@]}
+    local cursor=0
+    local window_start=0
+    local term_lines
+    term_lines=$(tput lines 2>/dev/null) || true
+    [[ "$term_lines" =~ ^[0-9]+$ ]] || term_lines=24
+    local viewport_size=$((term_lines - 9))
+    if [ "$viewport_size" -lt 5 ]; then viewport_size=5; fi
+    local typed_buffer=""
+    local in_type_mode=false
+
+    printf '\033[?1049h\033[?25l'   # enter alternate screen, hide cursor
+
+    while true; do
+        if [ "$cursor" -lt "$window_start" ]; then window_start=$cursor; fi
+        if [ "$cursor" -ge $((window_start + viewport_size)) ]; then window_start=$((cursor - viewport_size + 1)); fi
+        if [ "$window_start" -lt 0 ]; then window_start=0; fi
+
+        local selected_count=0
+        for (( i=0; i<total; i++ )); do
+            if [ "${toggled[$i]}" = "true" ]; then selected_count=$((selected_count+1)); fi
+        done
+
+        printf '\033[H\033[2J'
+        printf "%b\n" "${CYAN}╭─ Select Folders to Consolidate ${BLUE}($BASE_SHARE)${CYAN} ─╮${RESET}"
+        printf "%b\n" "${CYAN}│${RESET} ${GREEN}↑/↓${RESET} move  ${GREEN}Space${RESET} toggle  ${GREEN}Enter${RESET} done  ${GREEN}A${RESET} all/none  |  or type ${GREEN}1-6${RESET} / ${GREEN}1,3,5${RESET} / ${GREEN}1-3,6${RESET} + Enter"
+        printf "%b\n" "${CYAN}│${RESET} ${GREEN}●${RESET} fragmented   ${YELLOW}◐${RESET} already on one disk"
+        echo ""
+
+        local end=$(( window_start + viewport_size ))
+        if [ "$end" -gt "$total" ]; then end="$total"; fi
+        if [ "$window_start" -gt 0 ]; then
+            printf "%b\n" "  ${BLUE}  ↑ ${window_start} more above${RESET}"
+        fi
+        for (( i=window_start; i<end; i++ )); do
+            local marker cursor_mark
+            if [ "${toggled[$i]}" = "true" ]; then marker="${GREEN}[x]${RESET}"; else marker="[ ]"; fi
+            if [ "$i" -eq "$cursor" ]; then cursor_mark="${YELLOW}▶${RESET}"; else cursor_mark=" "; fi
+            printf "%b\n" " $cursor_mark $marker ${folder_status_icon[$i]} ${GREEN}$((i+1))${CYAN}.${RESET} ${display_folders[$i]} ${BLUE}(${folder_size_fmt[$i]})${RESET}"
+        done
+        if [ "$end" -lt "$total" ]; then
+            printf "%b\n" "  ${BLUE}  ↓ $((total - end)) more below${RESET}"
+        fi
+
+        echo ""
+        printf "%b\n" "${CYAN}╰─ Selected: ${BLUE}${selected_count}${RESET}${CYAN}/${total} ─ Row $((cursor+1))/${total} ─╯${RESET}"
+
+        if [ "$in_type_mode" = true ]; then
+            printf "%b" "${CYAN}Enter command: ${RESET}${typed_buffer}"
+        fi
+
+        local key
+        IFS= read -rsn1 key
+
+        if [ "$in_type_mode" = true ]; then
+            case "$key" in
+                "")
+                    INPUT="$typed_buffer"
+                    typed_buffer=""
+                    in_type_mode=false
+                    case "$INPUT" in
+                        [Aa])
+                            local all_on=true
+                            for (( i=0; i<total; i++ )); do
+                                if [ "${toggled[$i]}" = "false" ]; then all_on=false; break; fi
+                            done
+                            if [ "$all_on" = "true" ]; then
+                                for (( i=0; i<total; i++ )); do toggled[$i]="false"; done
+                            else
+                                for (( i=0; i<total; i++ )); do toggled[$i]="true"; done
+                            fi
+                            ;;
+                        [Dd])
+                            : # fall through to the done check below
+                            ;;
+                        *)
+                            if [[ "$INPUT" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+                                local _tokens=()
+                                IFS=',' read -r -a _tokens <<< "$INPUT"
+                                local token
+                                for token in "${_tokens[@]}"; do
+                                    local range_start range_end
+                                    if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+                                        range_start="${BASH_REMATCH[1]}"
+                                        range_end="${BASH_REMATCH[2]}"
+                                        if [ "$range_start" -gt "$range_end" ]; then
+                                            local _swap="$range_start"
+                                            range_start="$range_end"
+                                            range_end="$_swap"
+                                        fi
+                                    else
+                                        range_start="$token"
+                                        range_end="$token"
+                                    fi
+                                    local n
+                                    for (( n=range_start; n<=range_end; n++ )); do
+                                        if [ "$n" -ge 1 ] && [ "$n" -le "$total" ]; then
+                                            local idx=$((n-1))
+                                            if [ "${toggled[$idx]}" = "true" ]; then
+                                                toggled[$idx]="false"
+                                            else
+                                                toggled[$idx]="true"
+                                            fi
+                                            cursor=$idx
+                                        fi
+                                    done
+                                done
+                            fi
+                            ;;
+                    esac
+                    if [[ "$INPUT" =~ ^[Dd]$ ]]; then
+                        local done_count=0
+                        for (( i=0; i<total; i++ )); do
+                            if [ "${toggled[$i]}" = "true" ]; then done_count=$((done_count+1)); fi
+                        done
+                        if [ "$done_count" -gt 0 ]; then break; fi
+                    fi
+                    ;;
+                $'\x7f'|$'\x08')
+                    typed_buffer="${typed_buffer%?}"
+                    if [ -z "$typed_buffer" ]; then in_type_mode=false; fi
+                    ;;
+                *)
+                    typed_buffer+="$key"
+                    ;;
+            esac
+            continue
+        fi
+
+        case "$key" in
+            "")
+                if [ "$selected_count" -gt 0 ]; then break; fi
+                ;;
+            " ")
+                if [ "${toggled[$cursor]}" = "true" ]; then toggled[$cursor]="false"; else toggled[$cursor]="true"; fi
+                ;;
+            $'\x1b')
+                local seq2
+                IFS= read -rsn1 -t 0.05 seq2
+                if [ "$seq2" = "[" ]; then
+                    local seq3
+                    IFS= read -rsn1 -t 0.05 seq3
+                    case "$seq3" in
+                        A) cursor=$((cursor-1)); if [ "$cursor" -lt 0 ]; then cursor=$((total-1)); fi ;;
+                        B) cursor=$((cursor+1)); if [ "$cursor" -ge "$total" ]; then cursor=0; fi ;;
+                    esac
+                fi
+                ;;
+            [Aa])
+                local all_on=true
+                for (( i=0; i<total; i++ )); do
+                    if [ "${toggled[$i]}" = "false" ]; then all_on=false; break; fi
+                done
+                if [ "$all_on" = "true" ]; then
+                    for (( i=0; i<total; i++ )); do toggled[$i]="false"; done
+                else
+                    for (( i=0; i<total; i++ )); do toggled[$i]="true"; done
+                fi
+                ;;
+            [Dd])
+                if [ "$selected_count" -gt 0 ]; then break; fi
+                ;;
+            [0-9]|,|-)
+                in_type_mode=true
+                typed_buffer="$key"
+                ;;
+            *)
+                : # ignore unrecognized key
+                ;;
+        esac
+    done
+
+    printf '\033[?25h\033[?1049l'   # restore cursor, leave alternate screen
+
+    # Build selected share components list
+    local selected_components=()
+    local i
+    for (( i=0; i<${#display_folders[@]}; i++ )); do
+        if [ "${toggled[$i]}" = "true" ]; then
+            selected_components+=("${BASE_SHARE#/mnt/user/}/${display_folders[$i]}")
+        fi
+    done
+
+    echo ""
+    read -r -p "Try to consolidate ${#selected_components[@]} folder(s) to one drive? (Y/n) [Enter = Yes]: " TRY_CONSOLIDATE_CONFIRM
+    case "$TRY_CONSOLIDATE_CONFIRM" in
+        [Nn]*)
+            printf "%b\n" "${YELLOW}Cancelled — no folders selected for planning.${RESET}"
+            return 0
+            ;;
+    esac
+    echo ""
+
+    # --- Inline disk state scan (declare -A in same function scope avoids cross-function array issues) ---
+    local ic_disk_paths=()
+    get_disk_paths ic_disk_paths
+
+    declare -A IC_DISK_FREE
+    declare -A IC_DISK_SHARE_USAGE
+    local ic_share_rel="${BASE_SHARE#/mnt/user/}"
+
+    echo ""
+    printf "%b\n" "Scanning disk state for planning..."
+    local ic_d
+    for ic_d in "${ic_disk_paths[@]}"; do
+        local ic_dname="${ic_d#/mnt/}"
+        local ic_free=0
+        ic_free=$(df -P "$ic_d" 2>/dev/null | tail -1 | awk '{ print $4 }') || ic_free=0
+        [[ "$ic_free" =~ ^[0-9]+$ ]] || ic_free=0
+        IC_DISK_FREE["$ic_dname"]="$ic_free"
+        local ic_usage=0
+        if [ -d "$ic_d/$ic_share_rel" ]; then
+            ic_usage=$(du -s "$ic_d/$ic_share_rel" 2>/dev/null | cut -f 1) || ic_usage=0
+        fi
+        IC_DISK_SHARE_USAGE["$ic_dname"]="${ic_usage:-0}"
+    done
+
+    # --- Build consolidation plan ---
+    echo ""
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}              Consolidation Plan                        ${RESET}"
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+
+    local PLAN_ARRAY=()
+    local IC_TEMP
+    IC_TEMP=$(mktemp)
+
+    local ic_sc
+    for ic_sc in "${selected_components[@]}"; do
+        # Total size of all fragments
+        local ic_total=0
+        for ic_d in "${ic_disk_paths[@]}"; do
+            if [ -d "$ic_d/$ic_sc" ]; then
+                local ic_frag=0
+                ic_frag=$(du -s "$ic_d/$ic_sc" 2>/dev/null | cut -f 1) || ic_frag=0
+                ic_total=$((ic_total + ${ic_frag:-0}))
+            fi
+        done
+
+        > "$IC_TEMP"
+
+        for ic_d in "${ic_disk_paths[@]}"; do
+            local ic_dname="${ic_d#/mnt/}"
+
+            if is_disk_excluded_for_share "$ic_dname" "$BASE_SHARE"; then
+                continue
+            fi
+
+            local ic_on_disk=0
+            if [ -d "$ic_d/$ic_sc" ]; then
+                ic_on_disk=$(du -s "$ic_d/$ic_sc" 2>/dev/null | cut -f 1) || ic_on_disk=0
+            fi
+            local ic_req=$((ic_total - ${ic_on_disk:-0}))
+            if [ "$ic_req" -lt 0 ]; then ic_req=0; fi
+
+            local ic_dfree="${IC_DISK_FREE[$ic_dname]:-0}"
+            if [ "$((ic_dfree - ic_req))" -lt "$ACTIVE_MIN_FREE_KB" ]; then continue; fi
+
+            local ic_fcount=0
+            if [ -d "$ic_d/$ic_sc" ]; then
+                ic_fcount=$(find "$ic_d/$ic_sc" -type f 2>/dev/null | wc -l)
+            fi
+            printf "%s,%s,%s\n" "$ic_fcount" "$ic_dfree" "$ic_dname" >> "$IC_TEMP"
+        done
+
+        local ic_best=""
+        if [ -s "$IC_TEMP" ]; then
+            local ic_top
+            ic_top=$(sort -t, -k1,1nr -k2,2nr "$IC_TEMP" | head -n 1)
+            ic_best=$(echo "$ic_top" | cut -d, -f3)
+        fi
+
+        if [ -n "$ic_best" ]; then
+            PLAN_ARRAY+=("$ic_sc|$ic_best")
+            local ic_sz=0
+            ic_sz=$(du -s "$BASE_SHARE/$(basename "$ic_sc")" 2>/dev/null | cut -f 1) || ic_sz=0
+            local ic_fmt
+            ic_fmt=$(numfmt --to=iec --from-unit=1K "${ic_sz:-0}")
+            printf "%b\n" "  ${GREEN}[PLAN]${RESET} '${ic_sc}' -> ${BLUE}$ic_best${RESET} (${YELLOW}$ic_fmt${RESET})"
+        else
+            printf "%b\n" "  ${RED}[SKIP]${RESET} '${ic_sc}' - No disk meets the safety margin."
+        fi
+    done
+
+    rm -f "$IC_TEMP"
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+
+    if [ "${#PLAN_ARRAY[@]}" -eq 0 ]; then
+        printf "%b\n" "${YELLOW}Plan is empty. No valid moves possible with current safety margin.${RESET}"
+        return 0
+    fi
+
+    echo ""
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" "${YELLOW}DRY RUN: ${#PLAN_ARRAY[@]} move(s) planned. Rerun with -f to execute.${RESET}"
+        return 0
+    fi
+
+    # Confirm before executing
+    printf "%b\n" "${RED}This will MOVE files for ${#PLAN_ARRAY[@]} folder(s). THIS CANNOT BE UNDONE.${RESET}"
+    printf "%b\n" "${CYAN}--------------------${RESET}"
+
+    while true; do
+        read -r -p "Proceed with consolidation? (Y/n) [Enter = Yes]: " CONFIRM
+        case "$CONFIRM" in
+            ""|[Yy]|[Yy][Ee][Ss])
+                break
+                ;;
+            [Nn]|[Nn][Oo])
+                printf "%b\n" "${YELLOW}Consolidation cancelled by user.${RESET}"
+                return 1
+                ;;
+            *)
+                printf "%b\n" "${RED}Invalid input. Please answer 'yes' or 'no'.${RESET}"
+                ;;
+        esac
+    done
+
+    # Execute plan
+    local TOTAL_MOVES=${#PLAN_ARRAY[@]}
+    local CURRENT_MOVE_INDEX=1
+
+    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET}"
+
+    for plan_item in "${PLAN_ARRAY[@]}"; do
+        local SRCDIR="${plan_item%|*}"
+        local DESTDISK="${plan_item#*|}"
+
+        printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' -> '${DESTDISK}'${RESET}"
+        printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        execute_move "$SRCDIR" "$DESTDISK"
+        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET}"
+        CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+    done
+
+    printf "%b\n" "${GREEN}ALL MOVES COMPLETE.${RESET}"
+
+    if [ "$dry_run" = false ] && { [ "$send_pushover" = true ] || [ "$send_mail" = true ]; }; then
+        declare -A POST_DISK_FREE
+        snapshot_disk_free POST_DISK_FREE
+        build_move_report IC_DISK_FREE POST_DISK_FREE PLAN_ARRAY "Interactive Mode"
+        send_run_notifications "consld8-auto: Interactive run complete"
+    fi
+}
+
+# --- Core Logic for Automated Planning ---
+auto_plan_and_execute() {
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}     Starting FULL AUTOMATED CONSOLIDATION PLANNER        ${RESET}"
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+
+    local fully_automated_cron=false
+    if [ "$auto_mode" = true ] && [ "$share_set_by_arg" = true ]; then
+        fully_automated_cron=true
+    fi
+
+    # 1. Safety Margin Configuration
+    if [ "$fully_automated_cron" = false ] && [ "$safety_set_by_arg" = false ]; then
+        prompt_for_min_free_space
+    else
+        if [ "$safety_set_by_arg" = true ]; then
+            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using safety margin set by -s: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        else
+            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using default safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        fi
+    fi
+
+    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
+    printf "%b\n" "Base Share: ${BLUE}$BASE_SHARE${RESET}"
+    printf "%b\n" "Safety Margin: ${BLUE}$(numfmt --to=iec --from-unit=1K $ACTIVE_MIN_FREE_KB)${RESET} minimum free space"
+
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" ">> MODE: ${YELLOW}DRY RUN (Planning Only, no files will move)${RESET}"
+    else
+        printf "%b\n" ">> MODE: ${GREEN}FORCE (Files WILL be moved)${RESET}"
+    fi
+    echo ""
+
+    check_unraid_share_config "$BASE_SHARE"
+
+    # 2. Scan Verbosity Configuration
+    local scan_verbosity_mode=2
+
+    if [ "$fully_automated_cron" = false ]; then
+        printf "%b\n" "${CYAN}--- Scan Verbosity ---${RESET}"
+        echo "How much detail do you want to see during the scanning and planning phase?"
+        printf "%b\n" "  ${GREEN}1${RESET}) Verbose: Show detailed skip messages AND the full consolidation plan as it is generated."
+        printf "%b\n" "  ${GREEN}2${RESET}) Minimal: Hide skip messages, but show the full consolidation plan as it is generated (Default)."
+        printf "%b\n" "  ${GREEN}3${RESET}) Progress Only: Show a real-time folder count, but hide all plan output."
+
+        while true; do
+            local prompt_str
+            printf -v prompt_str "Select display option (%b, %b, or %b): " "${GREEN}1${RESET}" "${GREEN}2${RESET}" "${GREEN}3${RESET}"
+            read -r -p "$prompt_str" DISPLAY_SELECTION
+            case "$DISPLAY_SELECTION" in
+                1) scan_verbosity_mode=1; printf "%b\n" "${YELLOW}Scan set: Verbose mode.${RESET}"; break ;;
+                2) scan_verbosity_mode=2; printf "%b\n" "${YELLOW}Scan set: Minimal mode.${RESET}"; break ;;
+                3) scan_verbosity_mode=3; printf "%b\n" "${YELLOW}Scan set: Progress Only mode.${RESET}"; break ;;
+                *) printf "%b\n" "${RED}Invalid selection. Please enter 1, 2, or 3.${RESET}" ;;
+            esac
+        done
+        echo ""
+    else
+        printf "%b\n" "${YELLOW}Non-Interactive Mode: Scan verbosity set to Minimal (Mode 2).${RESET}"
+    fi
+
+    # 2b. Letter Filter Configuration
+    if [ "$letter_filter_set_by_arg" = true ]; then
+        parse_letter_filter "$LETTER_FILTER_SPEC"
+        if [ "$LETTER_FILTER_ENABLED" = true ]; then
+            printf "%b\n" "Letter filter set by -n flag: ${BLUE}${LETTER_FILTER_SPEC}${RESET}"
+        fi
+    elif [ "$fully_automated_cron" = false ]; then
+        prompt_for_letter_filter
+    else
+        parse_letter_filter ""
+    fi
+
+    # 3. Build disk list once — reused throughout
+    local disk_paths=()
+    get_disk_paths disk_paths
+
+
+    init_disk_state
+
+    PLAN_ARRAY=()
+
+    echo ""
+    echo "Generating Consolidation Plan (Prioritizing File Count > Free Space Fallback)..."
+
+    local TEMP_CANDIDATES
+    TEMP_CANDIDATES=$(mktemp)
+
+    local FOLDER_COUNTER=0
+
+    # Use -print0 / read -d '' so folder names with spaces are handled correctly
+    while IFS= read -r -d '' full_src_path; do
+
+        FOLDER_COUNTER=$((FOLDER_COUNTER + 1))
+        local share_component="${full_src_path#/mnt/user/}"   # e.g., TVSHOWS/Show Name
+        if [ -z "$share_component" ]; then continue; fi
+
+        if ! folder_matches_letter_filter "$(basename "$full_src_path")"; then
+            if [ "$scan_verbosity_mode" -eq 3 ]; then printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"; fi
+            continue
+        fi
+
+        local folder_size
+        folder_size=$(du -s "$full_src_path" 2>/dev/null | cut -f 1)
+
+        if [ "${folder_size:-0}" -lt 10 ]; then
+            if [ "$scan_verbosity_mode" -eq 3 ]; then printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"; fi
+            continue
+        fi
+
+        # --- Check if folder is already consolidated ---
+        if is_consolidated "$share_component"; then
+            if [ "$scan_verbosity_mode" -eq 1 ]; then
+                printf "%b\n" "${YELLOW}  [SKIP]: '${share_component}' (Size: $(numfmt --to=iec --from-unit=1K $folder_size)) - Already consolidated.${RESET}"
+            elif [ "$scan_verbosity_mode" -eq 3 ]; then
+                printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"
+            fi
+            continue
+        fi
+
+        # Get total size across all disk fragments for this folder
+        local TOTAL_FOLDER_SIZE=0
+        for d_path in "${disk_paths[@]}"; do
+            if [ -d "$d_path/$share_component" ]; then
+                local frag_size
+                frag_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
+                TOTAL_FOLDER_SIZE=$((TOTAL_FOLDER_SIZE + ${frag_size:-0}))
+            fi
+        done
+
+        if [ "$TOTAL_FOLDER_SIZE" -eq 0 ]; then
+            if [ "$scan_verbosity_mode" -ne 3 ]; then
+                printf "%b\n" "${RED}  [SKIP]: '${share_component}' - No file fragments found. Skipping.${RESET}"
+            else
+                printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"
+            fi
+            continue
+        fi
+
+        > "$TEMP_CANDIDATES"
+
+        for d_path in "${disk_paths[@]}"; do
+            local disk_name="${d_path#/mnt/}"
+
+            if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
+                if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name excluded for this share.${RESET}"; fi
+                continue
+            fi
+
+            local current_folder_on_disk_size=0
+            if [ -d "$d_path/$share_component" ]; then
+                current_folder_on_disk_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
+            fi
+
+            local REQUIRED_SPACE=$((TOTAL_FOLDER_SIZE - ${current_folder_on_disk_size:-0}))
+            if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
+
+            local DFREE="${DISK_FREE[$disk_name]}"
+
+            if [ "$((DFREE - REQUIRED_SPACE))" -lt "$ACTIVE_MIN_FREE_KB" ]; then
+                if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name FAILED safety check.${RESET}"; fi
+                continue
+            fi
+
+            local CURRENT_FILE_COUNT=0
+            if [ -d "$d_path/$share_component" ]; then
+                CURRENT_FILE_COUNT=$(find "$d_path/$share_component" -type f 2>/dev/null | wc -l)
+            fi
+
+            printf "%s,%s,%s\n" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
+
+            if [ $verbose -gt 2 ]; then
+                printf "%b\n" "    ${GREEN}$disk_name PASSED. Files=$CURRENT_FILE_COUNT, Free=$(numfmt --to=iec --from-unit=1K $DFREE)${RESET}"
+            fi
+        done
+
+        local BEST_DEST_DISK=""
+        if [ -s "$TEMP_CANDIDATES" ]; then
+            local TOP_CANDIDATE
+            TOP_CANDIDATE=$(sort -t, -k1,1nr -k2,2nr "$TEMP_CANDIDATES" | head -n 1)
+            BEST_DEST_DISK=$(echo "$TOP_CANDIDATE" | cut -d, -f3)
+            local MAX_FILE_COUNT MAX_FREE_SPACE
+            MAX_FILE_COUNT=$(echo "$TOP_CANDIDATE" | cut -d, -f1)
+            MAX_FREE_SPACE=$(echo "$TOP_CANDIDATE" | cut -d, -f2)
+
+            # Use | as delimiter in plan array entries — safe even if share_component has spaces
+            PLAN_ARRAY+=("$share_component|$BEST_DEST_DISK")
+
+            if [ "$scan_verbosity_mode" -ne 3 ]; then
+                printf "%b\n" "  ${GREEN}[PLAN]: Consolidate '${share_component}' -> ${BLUE}$BEST_DEST_DISK${RESET} (Size: $(numfmt --to=iec --from-unit=1K $TOTAL_FOLDER_SIZE))"
+                printf "%b\n" "             Priority: Files=${BLUE}$MAX_FILE_COUNT${RESET}, Free=$(numfmt --to=iec --from-unit=1K $MAX_FREE_SPACE)${RESET}"
+            else
+                printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"
+            fi
+        else
+            if [ "$scan_verbosity_mode" -ne 3 ]; then
+                printf "%b\n" "${RED}  [SKIP]: '${share_component}' (Size: $(numfmt --to=iec --from-unit=1K $TOTAL_FOLDER_SIZE)) - No disk meets the safety margin.${RESET}"
+            else
+                printf "\r%b" "${CYAN}Processing folders: ${BLUE}$FOLDER_COUNTER${RESET}"
+            fi
+        fi
+
+    done < <(find "$BASE_SHARE" -mindepth 1 -maxdepth 1 -type d \
+        -not -name '.trash' \
+        -not -name '.recycle' \
+        -not -name '.Recycle' \
+        -print0)
+
+    if [ "$scan_verbosity_mode" -eq 3 ]; then printf "\n"; fi
+
+    rm -f "$TEMP_CANDIDATES"
+
+    echo ""
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    if [ "${#PLAN_ARRAY[@]}" -eq 0 ]; then
+        printf "%b\n" "${YELLOW}The plan is empty. No moves required or possible.${RESET}"
+        return 0
+    fi
+
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" "${YELLOW}PLAN COMPLETE. Rerun with -f to execute moves.${RESET}"
+        return 0
+    fi
+
+    printf "%b\n" "${CYAN}Executing Plan...${RESET}"
+
+    local TOTAL_MOVES=${#PLAN_ARRAY[@]}
+    local CURRENT_MOVE_INDEX=1
+
+    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET}"
+
+    for plan_item in "${PLAN_ARRAY[@]}"; do
+        # Split on | so spaces in SRCDIR are preserved correctly
+        local SRCDIR="${plan_item%|*}"
+        local DESTDISK="${plan_item#*|}"
+
+        printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' to '${DESTDISK}'${RESET}"
+        printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        execute_move "$SRCDIR" "$DESTDISK"
+
+        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET}"
+        CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+    done
+
+    printf "%b\n" "${GREEN}ALL MOVES COMPLETE.${RESET}"
+
+    if [ "$dry_run" = false ] && { [ "$send_pushover" = true ] || [ "$send_mail" = true ]; }; then
+        declare -A POST_DISK_FREE
+        snapshot_disk_free POST_DISK_FREE
+        build_move_report DISK_FREE POST_DISK_FREE PLAN_ARRAY "Automatic Mode"
+        send_run_notifications "consld8-auto: Automatic run complete"
+    fi
+}
+
+# --- Main Execution Flow ---
+if [ "$run_setup_wizard" = true ]; then
+    configure_notifications
+    exit 0
+fi
+
+if [ "$mode_set_by_arg" = false ] && [ "$share_set_by_arg" = false ]; then
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}      UnRAID Consolidation Mode Selection      ${RESET}"
+    printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
+    echo "No operation mode (-a or -I) was specified. Please select a mode to proceed."
+    printf "%b\n" "  ${GREEN}1${RESET}) Interactive Mode: Toggle-select folders; auto-picks best destination disk."
+    printf "%b\n" "  ${GREEN}2${RESET}) Automatic Mode: Scan all shares, plan, and execute optimized moves."
+    echo ""
+    main_prompt_str=""
+    printf -v main_prompt_str "Select mode (%b or %b): " "${GREEN}1${RESET}" "${GREEN}2${RESET}"
+    while true; do
+        read -r -p "$main_prompt_str" MODE_SELECTION
+        case "$MODE_SELECTION" in
+            1) auto_mode=false; break ;;
+            2) auto_mode=true;  break ;;
+            *) printf "%b\n" "${RED}Invalid selection. Please enter 1 for Interactive or 2 for Automatic.${RESET}" ;;
+        esac
+    done < /dev/tty
+    echo ""
+fi
+
+if [ "$share_set_by_arg" = false ]; then
+    select_base_share
+else
+    printf "%b\n" "${CYAN}Base Share set non-interactively: ${BLUE}$BASE_SHARE${RESET}"
+fi
+
+if [ "$auto_mode" = true ]; then
+    auto_plan_and_execute
+else
+    interactive_consolidation
+fi

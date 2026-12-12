@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v4.3.1)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.0.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -63,7 +63,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
 * **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
-* **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
+* **Version banner (New in v5.0.0):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
@@ -90,14 +90,14 @@ This script is written in **Bash** and requires standard Linux tools available o
 2.  **Download the script:**
 
     ```bash
-    wget https://raw.githubusercontent.com/mrjacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v4.sh
+    wget https://raw.githubusercontent.com/mrjacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v5.sh
     # Note: Always check this repo for the latest version number before downloading.
     ```
 
 3.  **Make the script executable:**
 
     ```bash
-    chmod +x consld8-auto-v4.sh
+    chmod +x consld8-auto-v5.sh
     ```
 
 4.  *(Optional but Recommended):* Run it using the **User Scripts** plugin on unRAID for easier management.
@@ -105,7 +105,7 @@ This script is written in **Bash** and requires standard Linux tools available o
 5.  *(Optional)* **One-time notification setup:**
 
     ```bash
-    ./consld8-auto-v4.sh -C
+    ./consld8-auto-v5.sh -C
     ```
 
     Walks you through configuring Pushover and/or email report settings, with a live test send for each. Settings are saved locally next to the script.
@@ -141,10 +141,10 @@ Use this mode for granular control. Navigate with Up/Down + Space + Enter, or ju
 
 ```bash
 # Run in Interactive Mode and Dry Run (Default)
-./consld8-auto-v4.sh -I
+./consld8-auto-v5.sh -I
 
 # Run in Interactive Mode and EXECUTE the move
-./consld8-auto-v4.sh -I -f
+./consld8-auto-v5.sh -I -f
 ```
 
 ### 2. Automatic Mode Example
@@ -153,14 +153,14 @@ Use this mode for scheduled/unattended consolidation of an entire share. A trail
 
 ```bash
 # Dry run plan for the whole share (Default)
-./consld8-auto-v4.sh -a /mnt/user/TVSHOWS
+./consld8-auto-v5.sh -a /mnt/user/TVSHOWS
 
 # Fully automated, non-interactive, EXECUTE the move,
 # and send a Pushover + email report when it's done
-./consld8-auto-v4.sh -a -f -p -m /mnt/user/TVSHOWS
+./consld8-auto-v5.sh -a -f -p -m /mnt/user/TVSHOWS
 
 # Only consolidate shows/movies starting with A through C
-./consld8-auto-v4.sh -a -f -n A-C /mnt/user/TVSHOWS
+./consld8-auto-v5.sh -a -f -n A-C /mnt/user/TVSHOWS
 ```
 
 ### 3. Disk Exclusions Example
@@ -168,7 +168,7 @@ Use this mode for scheduled/unattended consolidation of an entire share. A trail
 Run the setup wizard once per share you want to restrict:
 
 ```bash
-./consld8-auto-v4.sh -C
+./consld8-auto-v5.sh -C
 # Share path: /mnt/user/TVSHOWS
 # Disks to exclude: disk1,disk2
 ```
