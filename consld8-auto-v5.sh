@@ -1,9 +1,22 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.6.1)
-VERSION="5.6.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.7.0)
+VERSION="5.7.0"
 # --- Version Notes ---
+# v5.7.0: FEATURE - -X now asks about unmatched shows at the end of the run.
+#         A folder with a TVDB tag that TMDB couldn't resolve gets collected
+#         during the scan (untagged folders are skipped from this - nothing
+#         to key an override against); if any turned up, -X offers to
+#         resolve them one at a time: mark Active, mark Off-air, or skip
+#         (asked again next run). A manual classification is written as
+#         ManualActive/ManualOffair in the cache and is treated as settled
+#         going forward - never re-queried against TMDB, same as a real
+#         Ended/Canceled result, so it's only ever asked once per show.
+#         Verified live with a real unmatched tvdb id end to end: collected,
+#         asked, marked off-air, correctly classified afterward, and
+#         correctly skipped (not re-asked) on a second -X run.
+#
 # v5.6.1: FIX - The -C wizard's Archive Disks prompt had no y/n gate like
 #         every other section, and a blank Enter there meant "clear it" -
 #         running -C to touch something else and just pressing through
@@ -1020,7 +1033,17 @@ tmdb_get_status() {
 # Returns 0 if a TMDB status string counts as "off-air" (won't grow further).
 status_is_offair() {
     case "$1" in
-        Ended|Canceled) return 0 ;;
+        Ended|Canceled|ManualOffair) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Returns 0 if a cached status should never be re-checked against TMDB again.
+# Broader than status_is_offair() - ManualActive is a terminal state too (the
+# user already answered for it), even though it isn't off-air.
+status_is_settled() {
+    case "$1" in
+        Ended|Canceled|ManualOffair|ManualActive) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -1084,6 +1107,7 @@ refresh_tmdb_cache() {
     fi
 
     local checked=0 skipped=0 unmatched=0
+    local unmatched_folders=() unmatched_tvdb_ids=()
     local folder_name tvdb_id cached_line cached_status existing_tmdb_id tmdb_id status
     for folder_name in "${folders[@]}"; do
         tvdb_id=$(extract_tvdb_id "$folder_name")
@@ -1094,7 +1118,7 @@ refresh_tmdb_cache() {
 
         cached_line=$(load_tmdb_cache_line "$tvdb_id")
         cached_status=$(echo "$cached_line" | cut -d'|' -f2)
-        if [ -n "$cached_status" ] && status_is_offair "$cached_status"; then
+        if [ -n "$cached_status" ] && status_is_settled "$cached_status"; then
             skipped=$((skipped+1))
             continue
         fi
@@ -1109,6 +1133,8 @@ refresh_tmdb_cache() {
         if [ -z "$tmdb_id" ]; then
             printf "%b\n" "  ${YELLOW}No TMDB match for '${folder_name}' (tvdb-$tvdb_id).${RESET}"
             unmatched=$((unmatched+1))
+            unmatched_folders+=("$folder_name")
+            unmatched_tvdb_ids+=("$tvdb_id")
             continue
         fi
 
@@ -1135,6 +1161,39 @@ refresh_tmdb_cache() {
 
     printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
     printf "%b\n" "Checked: ${BLUE}$checked${RESET}  Skipped (already settled): ${BLUE}$skipped${RESET}  No tag/match: ${BLUE}$unmatched${RESET}"
+
+    if [ ${#unmatched_folders[@]} -gt 0 ]; then
+        echo ""
+        printf "%b\n" "${YELLOW}${#unmatched_folders[@]} show(s) had a TVDB tag but no TMDB match.${RESET}"
+        read -r -p "Resolve them now by manually marking Active/Off-air? (y/n): " resolve_choice
+        case "$resolve_choice" in
+            [Yy]*)
+                local um_idx
+                for (( um_idx=0; um_idx<${#unmatched_folders[@]}; um_idx++ )); do
+                    local um_folder="${unmatched_folders[$um_idx]}"
+                    local um_tvdb="${unmatched_tvdb_ids[$um_idx]}"
+                    echo ""
+                    printf "%b\n" "${CYAN}${um_folder}${RESET}"
+                    read -r -p "  1) Mark Active   2) Mark Off-air   3) Skip (ask again next time): " um_choice
+                    case "$um_choice" in
+                        1)
+                            printf "%s|manual|ManualActive|%s\n" "$um_tvdb" "$(date +%s)" >> "$TMDB_CACHE_FILE"
+                            printf "%b\n" "  ${GREEN}Marked Active.${RESET}"
+                            ;;
+                        2)
+                            printf "%s|manual|ManualOffair|%s\n" "$um_tvdb" "$(date +%s)" >> "$TMDB_CACHE_FILE"
+                            printf "%b\n" "  ${GREEN}Marked Off-air.${RESET}"
+                            ;;
+                        *)
+                            printf "%b\n" "  ${YELLOW}Skipped - will ask again next -X run.${RESET}"
+                            ;;
+                    esac
+                done
+                ;;
+            *)
+                ;;
+        esac
+    fi
 }
 
 # Function to check if a share component is consolidated (exists on 1 or fewer disks)

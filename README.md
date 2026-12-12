@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.6.1)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.7.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -66,6 +66,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Fragmentation stats in the picker (New in v5.6.0):** Each folder shows disk count + % fragmented to the right, e.g. `5 disks, 3% frag` — the % is bytes *not* on the biggest-holding disk, so a folder spread across many disks but mostly consolidated onto one reads as low-fragmentation at a glance.
 * **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
+* **Ask about unmatched shows (New in v5.7.0):** If `-X` can't resolve a tagged show against TMDB, it asks at the end of the run — mark it Active, Off-air, or skip. A manual answer is remembered and never re-asked.
 * **Archive rebalancing (New in v5.4.0, bidirectional since v5.5.0):** An off-air show already sitting on a normal disk gets picked back up and moved onto an archive disk; an active show that ends up on an archive disk (revived after archiving, or just predating the feature) gets freed back off it. Both run proactively on every scan — in practice this only touches the rare folder actually on the wrong side of the boundary. Off-air folders fall back to a normal disk if no archive disk has room, so they're never stuck unconsolidated.
 * **Move-time estimate (New in v5.2.0):** Shows the total data size before executing, then times each folder's move and prints a live "Estimated time remaining" calibrated to the actual observed speed on your disks — no blind upfront guessing.
 * **Configured Options summary (New in v5.3.0):** Every run prints what's currently loaded from `.consld8.conf` — Pushover/mail/TMDB status, archive disks, every disk exclusion — right after the version banner, before any scanning begins.

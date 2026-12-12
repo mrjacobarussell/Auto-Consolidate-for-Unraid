@@ -4,7 +4,16 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.6.1] (Latest)
+## [5.7.0] (Latest)
+
+### ✨ Added
+-   **`-X` now asks about unmatched shows at the end of the run.** A folder with a TVDB tag that TMDB couldn't resolve gets collected during the scan (untagged folders are excluded from this — nothing to key an override against). If any turned up, `-X` offers to resolve them one at a time: mark Active, mark Off-air, or skip (asked again next run).
+-   A manual classification is written as `ManualActive`/`ManualOffair` in the cache and treated as **settled** going forward — never re-queried against TMDB, same as a real `Ended`/`Canceled` result, so it's only ever asked once per show.
+-   Verified live end to end with a real unmatched tvdb id: collected, asked, marked off-air, correctly classified afterward, and correctly skipped (not re-asked) on a second `-X` run.
+
+---
+
+## [5.6.1]
 
 ### 🩹 Fixed
 -   **Critical: the `-C` wizard's Archive Disks prompt had no y/n gate like every other section**, and a blank Enter there meant "clear it." Running `-C` to touch something else (Pushover, mail, TMDB) and just pressing through wiped the saved archive disk list and margin. Now matches the same "Configure/update? (y/n)" pattern as the other sections — skip leaves it untouched, only an explicit yes lets blank mean clear.
