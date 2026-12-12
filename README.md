@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.4.1)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.5.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -65,7 +65,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
 * **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
-* **Archive rebalancing (New in v5.4.0):** An off-air show already sitting on a normal disk (never moved to archive) gets picked back up and replanned onto an archive disk automatically — not just newly-placed ones. One-directional on purpose: active shows on an archive disk are never chased back off; see the note below on pairing this with unRAID's own Excluded Disks setting.
+* **Archive rebalancing (New in v5.4.0, bidirectional since v5.5.0):** An off-air show already sitting on a normal disk gets picked back up and moved onto an archive disk; an active show that ends up on an archive disk (revived after archiving, or just predating the feature) gets freed back off it. Both run proactively on every scan — in practice this only touches the rare folder actually on the wrong side of the boundary. Off-air folders fall back to a normal disk if no archive disk has room, so they're never stuck unconsolidated.
 * **Move-time estimate (New in v5.2.0):** Shows the total data size before executing, then times each folder's move and prints a live "Estimated time remaining" calibrated to the actual observed speed on your disks — no blind upfront guessing.
 * **Configured Options summary (New in v5.3.0):** Every run prints what's currently loaded from `.consld8.conf` — Pushover/mail/TMDB status, archive disks, every disk exclusion — right after the version banner, before any scanning begins.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
@@ -199,4 +199,8 @@ Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {t
 
 Ended/canceled shows route exclusively to `disk9` and get packed down to a 10GB safety margin; still-airing shows are excluded from `disk9` entirely so they keep room to grow on the other disks. Leave the archive disk(s) blank in `-C` to disable this feature — behavior is then identical to not having it.
 
-Any off-air show already sitting on a normal disk gets picked up and moved onto the archive disk too, not just newly-placed ones — but this only ever moves *off-air* content *onto* the archive disk, never the reverse. If an active show ends up sitting on `disk9` (e.g. it was archived, then renewed), this script won't chase it back off on its own — with hundreds of active shows, actively relocating them every scan is churn for no real benefit. Instead, pair this with unRAID's own **Shares → (your share) → Excluded Disks**: exclude `disk9` there so new/active episodes never land on it through normal writes in the first place. This script's archive routing still reaches `disk9` directly (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting.
+Any off-air show already sitting on a normal disk gets picked up and moved onto the archive disk too, not just newly-placed ones. The reverse also happens automatically: if an active show ends up sitting on `disk9` (revived after being archived, or it was just there before you set up the feature), the next scan frees it back onto a normal disk — this runs on every scan, not only when space gets tight, but in practice only ever touches the rare folder that's actually misplaced, not your whole active library.
+
+If an off-air show needs to move but `disk9` has no room, it falls back to a normal disk instead of being skipped — archive disks are a preference, not a hard requirement.
+
+For extra protection against new/active episodes ever landing on `disk9` in the first place (before this script even gets a chance to notice), you can additionally set unRAID's own **Shares → (your share) → Excluded Disks** to exclude it — this script's archive routing still reaches `disk9` directly (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting. With the rebalancing above, this is now a belt-and-suspenders option rather than a requirement.

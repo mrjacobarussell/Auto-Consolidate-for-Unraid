@@ -1,9 +1,25 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.4.1)
-VERSION="5.4.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.5.0)
+VERSION="5.5.0"
 # --- Version Notes ---
+# v5.5.0: FEATURE - Archive rebalancing is bidirectional again, proactively:
+#         an active show sitting on an archive disk (revived after being
+#         archived, or just predating the feature) now gets freed back off
+#         it automatically, same as off-air shows get moved onto one. Runs
+#         on every normal scan, not just under space pressure - in practice
+#         this only ever touches the rare folder that's actually on the
+#         wrong side of the boundary, not the whole active library.
+#         FEATURE - Off-air folders now fall back to a normal disk if no
+#         archive disk has room, instead of being skipped entirely. Archive
+#         disks are a preference, not a hard requirement - an off-air show
+#         still gets consolidated somewhere even when archive space is
+#         tight (e.g. because active content is squatting on it until the
+#         rebalance above catches up).
+#         Verified live: an active (uncached) folder planted directly on
+#         an archive disk was correctly freed onto a normal disk.
+#
 # v5.4.1: FIX - Critical: -X died mid-scan the moment any folder's TVDB tag
 #         had no corresponding TMDB match. tmdb_find_by_tvdb()'s pipeline
 #         ended in 'grep', and grep exits 1 on no-match - not an error, just
@@ -1115,10 +1131,9 @@ is_consolidated() {
 }
 
 # Returns 0 if an already-consolidated (single-disk) folder is an off-air show
-# that isn't on an archive disk yet, while archive disks are configured. Only
-# moves in this one direction - off-air onto archive - never chases active
-# shows off an archive disk; that's left to unRAID's own native per-share
-# Excluded Disks setting (keeps new/active writes off it in the first place).
+# that isn't on an archive disk yet, OR an active show parked on an archive
+# disk that should be freed back up for archival content. Both directions are
+# proactive: this runs on every normal scan, not just when space is tight.
 # Only call this once is_consolidated has already confirmed a single disk holds it.
 needs_archive_rebalance() {
     local share_component="$1"
@@ -1141,13 +1156,18 @@ needs_archive_rebalance() {
         return 1
     fi
 
-    if ! folder_is_offair "$(basename "$share_component")"; then
-        return 1
+    local offair=false
+    if folder_is_offair "$(basename "$share_component")"; then offair=true; fi
+    local on_archive=false
+    if is_archive_disk "$current_disk"; then on_archive=true; fi
+
+    if [ "$offair" = true ] && [ "$on_archive" = false ]; then
+        return 0
     fi
-    if is_archive_disk "$current_disk"; then
-        return 1
+    if [ "$offair" = false ] && [ "$on_archive" = true ]; then
+        return 0
     fi
-    return 0
+    return 1
 }
 
 # Function to display fragmentation information for a selected folder
@@ -1397,9 +1417,10 @@ find_best_disk_for_folder() {
 
         local disk_is_archive=false
         if is_archive_disk "$disk_name"; then disk_is_archive=true; fi
+        local archive_rank=0
         if [ -n "${ARCHIVE_DISKS:-}" ]; then
-            if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then continue; fi
             if [ "$folder_offair" = false ] && [ "$disk_is_archive" = true ]; then continue; fi
+            if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then archive_rank=1; fi
         fi
 
         local current_folder_on_disk_size=0
@@ -1422,14 +1443,14 @@ find_best_disk_for_folder() {
             CURRENT_FILE_COUNT=$(find "$d_path/$share_component" -type f 2>/dev/null | wc -l)
         fi
 
-        printf "%s,%s,%s\n" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
+        printf "%s,%s,%s,%s\n" "$archive_rank" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
     done
 
     _best_disk_result=""
     if [ -s "$TEMP_CANDIDATES" ]; then
         local TOP_CANDIDATE
-        TOP_CANDIDATE=$(sort -t, -k1,1nr -k2,2nr "$TEMP_CANDIDATES" | head -n 1)
-        _best_disk_result=$(echo "$TOP_CANDIDATE" | cut -d, -f3)
+        TOP_CANDIDATE=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$TEMP_CANDIDATES" | head -n 1)
+        _best_disk_result=$(echo "$TOP_CANDIDATE" | cut -d, -f4)
     fi
 
     rm -f "$TEMP_CANDIDATES"
@@ -1816,9 +1837,10 @@ interactive_consolidation() {
 
             local ic_is_archive=false
             if is_archive_disk "$ic_dname"; then ic_is_archive=true; fi
+            local ic_archive_rank=0
             if [ -n "${ARCHIVE_DISKS:-}" ]; then
-                if [ "$ic_offair" = true ] && [ "$ic_is_archive" = false ]; then continue; fi
                 if [ "$ic_offair" = false ] && [ "$ic_is_archive" = true ]; then continue; fi
+                if [ "$ic_offair" = true ] && [ "$ic_is_archive" = false ]; then ic_archive_rank=1; fi
             fi
 
             local ic_on_disk=0
@@ -1837,14 +1859,14 @@ interactive_consolidation() {
             if [ -d "$ic_d/$ic_sc" ]; then
                 ic_fcount=$(find "$ic_d/$ic_sc" -type f 2>/dev/null | wc -l)
             fi
-            printf "%s,%s,%s\n" "$ic_fcount" "$ic_dfree" "$ic_dname" >> "$IC_TEMP"
+            printf "%s,%s,%s,%s\n" "$ic_archive_rank" "$ic_fcount" "$ic_dfree" "$ic_dname" >> "$IC_TEMP"
         done
 
         local ic_best=""
         if [ -s "$IC_TEMP" ]; then
             local ic_top
-            ic_top=$(sort -t, -k1,1nr -k2,2nr "$IC_TEMP" | head -n 1)
-            ic_best=$(echo "$ic_top" | cut -d, -f3)
+            ic_top=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$IC_TEMP" | head -n 1)
+            ic_best=$(echo "$ic_top" | cut -d, -f4)
         fi
 
         if [ -n "$ic_best" ]; then
@@ -2071,7 +2093,11 @@ auto_plan_and_execute() {
             continue
         elif [ "$scan_verbosity_mode" -ne 3 ]; then
             if is_consolidated "$share_component"; then
-                printf "%b\n" "${YELLOW}  [REBALANCE]: '${share_component}' is off-air and not yet on an archive disk - replanning.${RESET}"
+                if folder_is_offair "$(basename "$share_component")"; then
+                    printf "%b\n" "${YELLOW}  [REBALANCE]: '${share_component}' is off-air and not yet on an archive disk - replanning.${RESET}"
+                else
+                    printf "%b\n" "${YELLOW}  [REBALANCE]: '${share_component}' is active but sitting on an archive disk - freeing it up.${RESET}"
+                fi
             fi
         fi
 
@@ -2109,14 +2135,16 @@ auto_plan_and_execute() {
 
             local disk_is_archive=false
             if is_archive_disk "$disk_name"; then disk_is_archive=true; fi
+            local archive_rank=0
             if [ -n "${ARCHIVE_DISKS:-}" ]; then
-                if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then
-                    if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name skipped - off-air folder routes to archive disk(s) only.${RESET}"; fi
-                    continue
-                fi
                 if [ "$folder_offair" = false ] && [ "$disk_is_archive" = true ]; then
                     if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name skipped - archive disk reserved for off-air folders.${RESET}"; fi
                     continue
+                fi
+                if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then
+                    # Not an archive disk, but kept as a fallback candidate (lower priority)
+                    # in case no archive disk has room - off-air still gets consolidated.
+                    archive_rank=1
                 fi
             fi
 
@@ -2142,7 +2170,7 @@ auto_plan_and_execute() {
                 CURRENT_FILE_COUNT=$(find "$d_path/$share_component" -type f 2>/dev/null | wc -l)
             fi
 
-            printf "%s,%s,%s\n" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
+            printf "%s,%s,%s,%s\n" "$archive_rank" "$CURRENT_FILE_COUNT" "$DFREE" "$disk_name" >> "$TEMP_CANDIDATES"
 
             if [ $verbose -gt 2 ]; then
                 printf "%b\n" "    ${GREEN}$disk_name PASSED. Files=$CURRENT_FILE_COUNT, Free=$(numfmt --to=iec --from-unit=1K $DFREE)${RESET}"
@@ -2152,11 +2180,11 @@ auto_plan_and_execute() {
         local BEST_DEST_DISK=""
         if [ -s "$TEMP_CANDIDATES" ]; then
             local TOP_CANDIDATE
-            TOP_CANDIDATE=$(sort -t, -k1,1nr -k2,2nr "$TEMP_CANDIDATES" | head -n 1)
-            BEST_DEST_DISK=$(echo "$TOP_CANDIDATE" | cut -d, -f3)
+            TOP_CANDIDATE=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$TEMP_CANDIDATES" | head -n 1)
+            BEST_DEST_DISK=$(echo "$TOP_CANDIDATE" | cut -d, -f4)
             local MAX_FILE_COUNT MAX_FREE_SPACE
-            MAX_FILE_COUNT=$(echo "$TOP_CANDIDATE" | cut -d, -f1)
-            MAX_FREE_SPACE=$(echo "$TOP_CANDIDATE" | cut -d, -f2)
+            MAX_FILE_COUNT=$(echo "$TOP_CANDIDATE" | cut -d, -f2)
+            MAX_FREE_SPACE=$(echo "$TOP_CANDIDATE" | cut -d, -f3)
 
             # Use | as delimiter in plan array entries — safe even if share_component has spaces
             PLAN_ARRAY+=("$share_component|$BEST_DEST_DISK")

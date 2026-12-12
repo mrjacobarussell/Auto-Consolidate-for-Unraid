@@ -4,7 +4,16 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.4.1] (Latest)
+## [5.5.0] (Latest)
+
+### ✨ Added
+-   **Archive rebalancing is bidirectional again, proactively.** An active show sitting on an archive disk (revived after being archived, or just predating the feature) now gets freed back off it automatically, same as off-air shows get moved onto one. Runs on every normal scan — in practice this only ever touches the rare folder actually on the wrong side of the boundary, not the whole active library. (Supersedes the one-directional-only decision in 5.4.0.)
+-   **Off-air folders now fall back to a normal disk if no archive disk has room**, instead of being skipped entirely. Archive disks are a preference, not a hard requirement — an off-air show still gets consolidated somewhere even when archive space is tight.
+-   Verified live: an active (uncached) folder planted directly on an archive disk was correctly freed onto a normal disk.
+
+---
+
+## [5.4.1]
 
 ### 🩹 Fixed
 -   **Critical: `-X` died mid-scan the moment any folder's TVDB tag had no corresponding TMDB match.** `tmdb_find_by_tvdb()`'s pipeline ended in `grep`, and grep exits 1 on no-match — not an error, just an empty result, but under `set -e` it killed the whole cache refresh instantly. Confirmed live on a real `-X` run partway through 907 folders. Guarded with `|| true` so a no-match now correctly falls through to the existing "no TMDB match" handling instead of aborting.
