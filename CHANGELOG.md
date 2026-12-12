@@ -4,7 +4,15 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.1.0] (Latest)
+## [5.1.1] (Latest)
+
+### 🩹 Fixed
+-   **Critical: the bare `rsync` call in `execute_move()` was never guarded.** Under `set -e`, *any* nonzero rsync exit — not just a signal interruption, but network blips, permission errors, a full disk — killed the whole script instantly via the generic `[FATAL]` trap. The intended `"WARNING: Rsync failed, skipping cleanup"` branch was unreachable dead code; confirmed live when rsync was interrupted mid-transfer by an external signal while running under `screen`.
+-   Now captures rsync's real exit status explicitly: `0` still runs cleanup as before; any other real failure prints the warning and continues to the next fragment/folder as originally intended; exit `20` (rsync's own code for "received SIGINT, SIGTERM, or SIGHUP") stops cleanly with a clear message instead of a scary FATAL dump — confirms already-copied files were safely removed from source, the in-flight file at interruption time was not, and that re-running is safe.
+
+---
+
+## [5.1.0]
 
 ### ✨ Added
 -   **Off-air show classification + archive disks.** Folders with a Sonarr-style TVDB tag (`Name (Year) {tvdb-NNNNN}`) can now be checked against TMDB's real show status (`Returning Series`/`Ended`/`Canceled`) via a new `-X` cache-refresh pass. Configure a TMDB API key and tag specific disks as "archive" via `-C`.

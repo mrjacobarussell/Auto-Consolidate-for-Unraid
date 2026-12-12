@@ -1,9 +1,24 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.1.0)
-VERSION="5.1.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.1.1)
+VERSION="5.1.1"
 # --- Version Notes ---
+# v5.1.1: FIX - Critical: the bare `rsync ...` call in execute_move() was
+#         never guarded, so under 'set -e' ANY nonzero rsync exit (not just
+#         a signal interruption - network blips, permission errors, a full
+#         disk) killed the whole script instantly via the generic FATAL
+#         trap. The intended "WARNING: Rsync failed, skipping cleanup" else
+#         branch was unreachable dead code. Captured rsync's real exit
+#         status explicitly: 0 still runs cleanup as before; any other
+#         real failure now prints the warning and continues to the next
+#         fragment/folder as originally intended; exit 20 specifically
+#         (rsync's own code for "received SIGINT, SIGTERM, or SIGHUP") now
+#         stops cleanly with a clear message instead of a scary FATAL dump
+#         - confirms already-copied files were safely removed from source,
+#         the in-flight file at interruption time was not, and that
+#         re-running is safe (rsync skips what's already copied).
+#
 # v5.1.0: FEATURE - Off-air show classification + archive disks. Folders with
 #         a Sonarr-style TVDB tag ('Name (Year) {tvdb-NNNNN}') get checked
 #         against TMDB's show status (Returning Series/Ended/Canceled) via a
@@ -1047,13 +1062,18 @@ execute_move() {
         if [ -d "$source_path" ] && [ "/mnt/$dest_disk" != "$d" ]; then
             if [ $verbose -gt 0 ]; then printf "%b\n" "   Merging data from ${BLUE}$d${RESET}..."; fi
             # Trailing slash on source copies *contents* of the directory
-            rsync -avh --remove-source-files "$source_path/" "$dest_path/"
+            local rsync_exit=0
+            rsync -avh --remove-source-files "$source_path/" "$dest_path/" || rsync_exit=$?
 
-            if [ $? -eq 0 ]; then
+            if [ "$rsync_exit" -eq 0 ]; then
                 find "$source_path" -type d -empty -delete
                 rmdir "$source_path" 2>/dev/null || true
+            elif [ "$rsync_exit" -eq 20 ]; then
+                printf "%b\n" "${RED}   INTERRUPTED: rsync for '$source_path' received a termination signal (Ctrl+C, or something externally sent SIGINT/SIGTERM/SIGHUP).${RESET}" >&2
+                printf "%b\n" "${YELLOW}   Files already fully copied in this transfer were removed from the source as designed; the file in progress at the moment of interruption was NOT removed from the source. Safe to re-run — rsync will skip anything already copied.${RESET}" >&2
+                exit 130
             else
-                printf "%b\n" "${RED}   WARNING: Rsync failed from '$source_path'. Skipping cleanup.${RESET}" >&2
+                printf "%b\n" "${RED}   WARNING: Rsync failed from '$source_path' (exit $rsync_exit). Skipping cleanup.${RESET}" >&2
             fi
         fi
     done
