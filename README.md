@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.0.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.1.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -63,7 +63,8 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
 * **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
-* **Version banner (New in v5.0.0):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
+* **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
+* **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 
@@ -81,7 +82,7 @@ This script is written in **Bash** and requires standard Linux tools available o
 * `awk`
 * `rsync`
 * `numfmt` (standard utility for human-readable size formatting)
-* `curl` (only needed for `-p` Pushover reports)
+* `curl` (only needed for `-p` Pushover reports and `-X` TMDB classification)
 * `mail`/`mailx` (only needed for `-m` email reports — not installed by default on unRAID)
 
 ### Installation
@@ -131,7 +132,8 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 | `-n <spec>` | Restrict folders by first letter: single letters, ranges, comma lists (`A-C`, `A,B,D`, mixed `A-C,F`), or `#` for names not starting A-Z. Prompted interactively if omitted. | Both |
 | `-p` | Send a **Pushover** notification report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
 | `-m` | Send an **email** report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
-| `-C` | One-time setup wizard for Pushover/email report settings and per-share disk exclusions, then exits. | — |
+| `-C` | One-time setup wizard for Pushover/email report settings, per-share disk exclusions, and/or TMDB off-air classification + archive disks, then exits. | — |
+| `-X` | Refresh the off-air classification cache for the base share, then exits. Requires TMDB setup via `-C` first. | — |
 
 ---
 
@@ -174,3 +176,22 @@ Run the setup wizard once per share you want to restrict:
 ```
 
 From then on, `disk1` and `disk2` will never be picked as a new destination for `TVSHOWS` folders — existing fragments on them still get merged off onto an allowed disk.
+
+### 4. Off-air Classification + Archive Disks Example
+
+Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {tvdb-81189}`, and a free [TMDB API key](https://www.themoviedb.org/settings/api).
+
+```bash
+./consld8-auto-v5.sh -C
+# TMDB API key: <your key>
+# Archive disk(s): disk9
+# Safety margin for archive disks in GB: 10
+
+# Build/refresh the classification cache (talks to TMDB; run this periodically, e.g. weekly)
+./consld8-auto-v5.sh -X /mnt/user/TVSHOWS
+
+# Normal runs read the cache only — no network calls, no slowdown
+./consld8-auto-v5.sh -a -f /mnt/user/TVSHOWS
+```
+
+Ended/canceled shows route exclusively to `disk9` and get packed down to a 10GB safety margin; still-airing shows are excluded from `disk9` entirely so they keep room to grow on the other disks. Leave the archive disk(s) blank in `-C` to disable this feature — behavior is then identical to not having it.

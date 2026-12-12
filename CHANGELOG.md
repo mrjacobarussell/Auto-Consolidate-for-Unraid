@@ -4,7 +4,18 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.0.0] (Latest)
+## [5.1.0] (Latest)
+
+### ✨ Added
+-   **Off-air show classification + archive disks.** Folders with a Sonarr-style TVDB tag (`Name (Year) {tvdb-NNNNN}`) can now be checked against TMDB's real show status (`Returning Series`/`Ended`/`Canceled`) via a new `-X` cache-refresh pass. Configure a TMDB API key and tag specific disks as "archive" via `-C`.
+-   Archive disks become the **exclusive** destination for off-air (ended/canceled) folders, with a smaller, separately configurable safety margin so they get packed tighter. Still-airing folders are excluded from archive disks entirely, keeping room to grow elsewhere.
+-   No TMDB key / no archive disks configured = **zero behavior change** from v5.0.0 — fully opt-in.
+-   Classification is **cache-only** during normal `-a`/`-I` runs (no network calls) — only `-X` talks to TMDB, and it skips shows already cached as terminal (Ended/Canceled never gets re-checked), so repeated refreshes stay cheap and fast.
+-   Verified live against a real 907-folder TVSHOWS share: TVDB-tag extraction matched 905/907 folders, and archive-disk routing correctly excluded the configured archive disk for every active folder while still completing a normal plan on other disks.
+
+---
+
+## [5.0.0]
 
 Version bump marking the current stable release after the full v4.x fix/feature series (multi-pool support, read-only share config check, letter filter, disk exclusions, Pushover/email reports, arrow-key folder picker, and the tput/`set -e` crash fixes). No functional changes from v4.3.1. Canonical script file renamed `consld8-auto-v4.sh` → `consld8-auto-v5.sh`; old file moved to `archive/`.
 

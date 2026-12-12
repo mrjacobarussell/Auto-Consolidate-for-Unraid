@@ -1,9 +1,22 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.0.0)
-VERSION="5.0.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.1.0)
+VERSION="5.1.0"
 # --- Version Notes ---
+# v5.1.0: FEATURE - Off-air show classification + archive disks. Folders with
+#         a Sonarr-style TVDB tag ('Name (Year) {tvdb-NNNNN}') get checked
+#         against TMDB's show status (Returning Series/Ended/Canceled) via a
+#         new -X cache-refresh pass, configured through -C along with a
+#         TMDB API key. Disks tagged "archive" (also via -C) then become the
+#         exclusive destination for off-air folders and get a smaller,
+#         separately configurable safety margin (packed tighter); still-airing
+#         folders are excluded from archive disks entirely, keeping room to
+#         grow elsewhere. No TMDB key / no archive disks configured = zero
+#         behavior change from v5.0.0. Classification is cache-only during
+#         normal runs (no network calls), so -a/-I stay fast and offline-safe;
+#         only -X talks to TMDB, and skips shows already cached as terminal.
+#
 # v5.0.0: Version bump marking the current stable release after the full
 #         v4.x fix/feature series (multi-pool support, read-only share
 #         config check, letter filter, disk exclusions, Pushover/email
@@ -140,6 +153,8 @@ DEFAULT_SAFETY_BUFFER_GB="200"
 BASE_SHARE="/mnt/user/TVSHOWS"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="$SCRIPT_DIR/.consld8.conf"
+TMDB_CACHE_FILE="$SCRIPT_DIR/.consld8_tmdb_cache"
+DEFAULT_ARCHIVE_SAFETY_BUFFER_GB="50"
 # ---------------------------------
 # --- ANSI Color Definitions ---
 RESET='\033[0m'
@@ -188,7 +203,7 @@ get_disk_paths() {
 usage(){
 cat << EOF
 consld8-auto v$VERSION
-usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-p|-m|-C] [base_share_path]
+usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-n <spec>|-p|-m|-C|-X] [base_share_path]
 This script has two modes:
 1. Interactive Mode (Requires -I flag): Toggle-select folders; auto-picks best destination disk per folder.
 2. Automatic Mode (Requires -a flag): Scans all folders and generates an optimized move plan.
@@ -207,8 +222,10 @@ options:
             ranges, and '#' for names not starting A-Z, comma-separated (e.g. 'A-C', 'A,B,D', 'A-C,#').
   -p        Send a Pushover notification report when the run finishes moving files.
   -m        Send an email report when the run finishes moving files.
-  -C        One-time setup wizard: configure Pushover/email report settings and/or
-            per-share disk exclusions (disks a share may never be consolidated onto), then exit.
+  -C        One-time setup wizard: configure Pushover/email report settings, per-share
+            disk exclusions, and/or TMDB off-air classification + archive disks, then exit.
+  -X        Refresh the off-air classification cache for the base share, then exit.
+            Requires TMDB classification to be configured first via -C.
 EOF
 }
 # Set shell options
@@ -234,11 +251,12 @@ SCRIPT_VERSION="$VERSION"
 send_pushover=false
 send_mail=false
 run_setup_wizard=false
+run_tmdb_refresh=false
 LETTER_FILTER_SPEC=""
 letter_filter_set_by_arg=false
 # -------------------
 # --- Argument Parsing ---
-while getopts "htfvaIL:s:n:pmC" opt; do
+while getopts "htfvaIL:s:n:pmCX" opt; do
   case "$opt" in
     h)
       usage
@@ -292,6 +310,9 @@ while getopts "htfvaIL:s:n:pmC" opt; do
     C)
       run_setup_wizard=true
       ;;
+    X)
+      run_tmdb_refresh=true
+      ;;
     *)
       printf "%b\n" "${YELLOW}Unknown option (ignored): -$OPTARG${RESET}" >&2
       ;;
@@ -319,8 +340,8 @@ fi
 # Version banner: always prints first, in every mode (including -C), before anything else.
 printf "%b\n" "${CYAN}consld8-auto v${VERSION}${RESET}"
 
-# --- Startup Banner: show usage and current run mode before any scanning (skipped for -C setup) ---
-if [ "$run_setup_wizard" = false ]; then
+# --- Startup Banner: show usage and current run mode before any scanning (skipped for -C/-X) ---
+if [ "$run_setup_wizard" = false ] && [ "$run_tmdb_refresh" = false ]; then
     usage
     echo ""
     if [ "$dry_run" = true ]; then
@@ -344,13 +365,16 @@ configure_notifications() {
     echo "Settings are saved to: $CONFIG_FILE"
     echo ""
 
-    local cfg_pushover_user="" cfg_pushover_token="" cfg_mail_to=""
+    local cfg_pushover_user="" cfg_pushover_token="" cfg_mail_to="" cfg_tmdb_api_key="" cfg_archive_disks="" cfg_archive_safety_gb=""
     if [ -f "$CONFIG_FILE" ]; then
         # shellcheck disable=SC1090
         source "$CONFIG_FILE"
         cfg_pushover_user="${PUSHOVER_USER_KEY:-}"
         cfg_pushover_token="${PUSHOVER_API_TOKEN:-}"
         cfg_mail_to="${MAIL_TO:-}"
+        cfg_tmdb_api_key="${TMDB_API_KEY:-}"
+        cfg_archive_disks="${ARCHIVE_DISKS:-}"
+        cfg_archive_safety_gb="${ARCHIVE_SAFETY_BUFFER_GB:-}"
     fi
 
     local pushover_status mail_status
@@ -460,11 +484,83 @@ configure_notifications() {
         esac
     done
 
+    local tmdb_status archive_status
+    if [ -n "$cfg_tmdb_api_key" ]; then tmdb_status="configured"; else tmdb_status="not set"; fi
+    if [ -n "$cfg_archive_disks" ]; then archive_status="$cfg_archive_disks"; else archive_status="none"; fi
+
+    printf "%b\n" "${CYAN}--- Off-air Show Classification (optional, current: ${BLUE}${tmdb_status}${RESET}${CYAN}) ---${RESET}"
+    echo "Lets off-air (ended/canceled) shows get routed to dedicated 'archive' disk(s) and"
+    echo "packed tighter, while still-airing shows keep extra room to grow elsewhere."
+    echo "Requires a free TMDB API key (https://www.themoviedb.org/settings/api) and Sonarr-style"
+    echo "folder names with a TVDB tag, e.g. 'Breaking Bad (2008) {tvdb-81189}'."
+    read -r -p "Configure/update TMDB classification? (y/n): " setup_tmdb_choice
+    case "$setup_tmdb_choice" in
+        [Yy]*)
+            read -r -p "TMDB API key (v3 auth): " cfg_tmdb_api_key
+            if [ -n "$cfg_tmdb_api_key" ]; then
+                printf "%b\n" "${CYAN}Testing TMDB API key...${RESET}"
+                local tmdb_test_resp
+                tmdb_test_resp=$(curl -s "https://api.themoviedb.org/3/tv/1396?api_key=${cfg_tmdb_api_key}")
+                if [[ "$tmdb_test_resp" == *'"status"'* ]]; then
+                    printf "%b\n" "${GREEN}TMDB API key works.${RESET}"
+                else
+                    printf "%b\n" "${RED}TMDB API key test failed. Response: $tmdb_test_resp${RESET}"
+                fi
+            fi
+            ;;
+    esac
+    echo ""
+
+    printf "%b\n" "${CYAN}--- Archive Disks (optional, current: ${BLUE}${archive_status}${RESET}${CYAN}) ---${RESET}"
+    echo "Disks tagged here are preferred (and packed tighter) for off-air shows, and"
+    echo "excluded entirely from still-airing shows. Leave blank to disable this feature."
+    local arc_avail_disks=() arc_avail_names=() arc_ad
+    get_disk_paths arc_avail_disks
+    for arc_ad in "${arc_avail_disks[@]}"; do arc_avail_names+=("${arc_ad#/mnt/}"); done
+    echo "Available disks: ${arc_avail_names[*]}"
+    read -r -p "Archive disk(s), comma-separated (e.g. disk9), or blank to clear: " archive_input
+
+    local arc_tokens=() arc_valid=() arc_bad=()
+    IFS=',' read -r -a arc_tokens <<< "$archive_input"
+    local arc_tok arc_found
+    for arc_tok in "${arc_tokens[@]}"; do
+        arc_tok="$(echo "$arc_tok" | tr -d '[:space:]')"
+        [ -z "$arc_tok" ] && continue
+        arc_found=false
+        for arc_ad in "${arc_avail_names[@]}"; do
+            if [ "$arc_ad" = "$arc_tok" ]; then arc_found=true; break; fi
+        done
+        if [ "$arc_found" = true ]; then
+            arc_valid+=("$arc_tok")
+        else
+            arc_bad+=("$arc_tok")
+        fi
+    done
+    if [ ${#arc_bad[@]} -gt 0 ]; then
+        printf "%b\n" "${YELLOW}Warning: ignoring unknown disk name(s): ${arc_bad[*]}${RESET}"
+    fi
+    cfg_archive_disks=$(IFS=,; echo "${arc_valid[*]}")
+    if [ -n "$cfg_archive_disks" ]; then
+        printf "%b\n" "${GREEN}Archive disk(s) set: $cfg_archive_disks${RESET}"
+        read -r -p "Safety margin for archive disks in GB (default ${DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}): " archive_margin_input
+        if [[ "$archive_margin_input" =~ ^[0-9]+$ ]]; then
+            cfg_archive_safety_gb="$archive_margin_input"
+        elif [ -z "$cfg_archive_safety_gb" ]; then
+            cfg_archive_safety_gb="$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB"
+        fi
+    else
+        printf "%b\n" "${YELLOW}No archive disks set — off-air classification has no effect on disk routing.${RESET}"
+    fi
+    echo ""
+
     {
         echo "# consld8-auto notification config - generated by -C setup"
         echo "PUSHOVER_USER_KEY=\"${cfg_pushover_user}\""
         echo "PUSHOVER_API_TOKEN=\"${cfg_pushover_token}\""
         echo "MAIL_TO=\"${cfg_mail_to}\""
+        echo "TMDB_API_KEY=\"${cfg_tmdb_api_key}\""
+        echo "ARCHIVE_DISKS=\"${cfg_archive_disks}\""
+        echo "ARCHIVE_SAFETY_BUFFER_GB=\"${cfg_archive_safety_gb}\""
         echo ""
         echo "# Disk exclusions per share (key = sanitized share folder name)"
         local excl_var
@@ -477,6 +573,9 @@ configure_notifications() {
     echo ""
     printf "%b\n" "${GREEN}Saved to $CONFIG_FILE${RESET}"
     printf "%b\n" "${CYAN}Use -p on future runs to send Pushover notifications, and/or -m to send email reports.${RESET}"
+    if [ -n "$cfg_tmdb_api_key" ]; then
+        printf "%b\n" "${CYAN}Run -X <share path> to build the off-air classification cache before your next -a/-I run.${RESET}"
+    fi
 }
 
 # --- Send a Pushover push notification. Requires PUSHOVER_USER_KEY/PUSHOVER_API_TOKEN from CONFIG_FILE. ---
@@ -713,6 +812,152 @@ is_disk_excluded_for_share() {
         fi
     done
     return 1
+}
+
+# --- Off-air classification via TVDB tag in folder name + TMDB show status (cached) ---
+# Folder names carry a TVDB id tag when Sonarr is configured to include it, e.g.
+# "Breaking Bad (2008) {tvdb-81189}". Extracts that id, or echoes nothing if absent.
+extract_tvdb_id() {
+    local folder_name="$1"
+    if [[ "$folder_name" =~ \{tvdb-([0-9]+)\} ]]; then
+        echo "${BASH_REMATCH[1]}"
+    fi
+}
+
+# Resolve a TVDB id to a TMDB show id via TMDB's external-id lookup. Echoes the TMDB id, or nothing on failure.
+tmdb_find_by_tvdb() {
+    local tvdb_id="$1"
+    local resp
+    resp=$(curl -s "https://api.themoviedb.org/3/find/${tvdb_id}?external_source=tvdb_id&api_key=${TMDB_API_KEY}" 2>/dev/null)
+    echo "$resp" | grep -o '"id":[0-9]*' | head -n1 | grep -o '[0-9]*'
+}
+
+# Fetch a TMDB show's status string (e.g. "Returning Series", "Ended", "Canceled"). Echoes it, or nothing on failure.
+tmdb_get_status() {
+    local tmdb_id="$1"
+    local resp
+    resp=$(curl -s "https://api.themoviedb.org/3/tv/${tmdb_id}?api_key=${TMDB_API_KEY}" 2>/dev/null)
+    echo "$resp" | grep -o '"status":"[^"]*"' | head -n1 | cut -d'"' -f4
+}
+
+# Returns 0 if a TMDB status string counts as "off-air" (won't grow further).
+status_is_offair() {
+    case "$1" in
+        Ended|Canceled) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Look up a cached line for a tvdb_id: "tmdb_id|status|checked_epoch". Echoes nothing if not cached.
+load_tmdb_cache_line() {
+    local tvdb_id="$1"
+    [ -f "$TMDB_CACHE_FILE" ] || return 0
+    grep "^${tvdb_id}|" "$TMDB_CACHE_FILE" 2>/dev/null | tail -n1 | cut -d'|' -f2-
+}
+
+# Returns 0 if folder_name is classified off-air per the cache (fails open to "active" when unknown/uncached).
+folder_is_offair() {
+    local folder_name="$1"
+    local tvdb_id cached_line cached_status
+    tvdb_id=$(extract_tvdb_id "$folder_name")
+    [ -z "$tvdb_id" ] && return 1
+    cached_line=$(load_tmdb_cache_line "$tvdb_id")
+    [ -z "$cached_line" ] && return 1
+    cached_status=$(echo "$cached_line" | cut -d'|' -f2)
+    [ -z "$cached_status" ] && return 1
+    status_is_offair "$cached_status"
+}
+
+# Returns 0 if disk_name is tagged as an archive disk (ARCHIVE_DISKS config, global - not per-share).
+is_archive_disk() {
+    local disk_name="$1"
+    [ -z "${ARCHIVE_DISKS:-}" ] && return 1
+    local d
+    local IFS=','
+    for d in $ARCHIVE_DISKS; do
+        if [ "$d" = "$disk_name" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Refresh the TMDB status cache for every tagged folder under share_path. Skips folders
+# already cached as terminal (Ended/Canceled) - those never need re-checking. Re-checks
+# everything else (new, or still active last time) since status can change.
+refresh_tmdb_cache() {
+    local share_path="$1"
+
+    if [ -z "${TMDB_API_KEY:-}" ]; then
+        printf "%b\n" "${RED}TMDB API key not configured. Run -C to set it up first.${RESET}" >&2
+        exit 1
+    fi
+
+    printf "%b\n" "${CYAN}--- Refreshing TMDB status cache for ${BLUE}$share_path${RESET}${CYAN} ---${RESET}"
+
+    local folders=()
+    while IFS= read -r -d '' folder_name; do
+        folders+=("$folder_name")
+    done < <(find "$share_path" -mindepth 1 -maxdepth 1 -type d -printf '%f\0' 2>/dev/null)
+
+    local new_cache_file
+    new_cache_file=$(mktemp)
+    if [ -f "$TMDB_CACHE_FILE" ]; then
+        cp "$TMDB_CACHE_FILE" "$new_cache_file"
+    fi
+
+    local checked=0 skipped=0 unmatched=0
+    local folder_name tvdb_id cached_line cached_status existing_tmdb_id tmdb_id status
+    for folder_name in "${folders[@]}"; do
+        tvdb_id=$(extract_tvdb_id "$folder_name")
+        if [ -z "$tvdb_id" ]; then
+            unmatched=$((unmatched+1))
+            continue
+        fi
+
+        cached_line=$(load_tmdb_cache_line "$tvdb_id")
+        cached_status=$(echo "$cached_line" | cut -d'|' -f2)
+        if [ -n "$cached_status" ] && status_is_offair "$cached_status"; then
+            skipped=$((skipped+1))
+            continue
+        fi
+
+        existing_tmdb_id=$(echo "$cached_line" | cut -d'|' -f1)
+        if [ -n "$existing_tmdb_id" ]; then
+            tmdb_id="$existing_tmdb_id"
+        else
+            tmdb_id=$(tmdb_find_by_tvdb "$tvdb_id")
+        fi
+
+        if [ -z "$tmdb_id" ]; then
+            printf "%b\n" "  ${YELLOW}No TMDB match for '${folder_name}' (tvdb-$tvdb_id).${RESET}"
+            unmatched=$((unmatched+1))
+            continue
+        fi
+
+        status=$(tmdb_get_status "$tmdb_id")
+        if [ -z "$status" ]; then
+            printf "%b\n" "  ${YELLOW}Could not fetch status for '${folder_name}'.${RESET}"
+            continue
+        fi
+
+        grep -v "^${tvdb_id}|" "$new_cache_file" > "${new_cache_file}.tmp" 2>/dev/null || true
+        mv "${new_cache_file}.tmp" "$new_cache_file"
+        printf "%s|%s|%s|%s\n" "$tvdb_id" "$tmdb_id" "$status" "$(date +%s)" >> "$new_cache_file"
+
+        checked=$((checked+1))
+        if status_is_offair "$status"; then
+            printf "%b\n" "  ${GREEN}$folder_name${RESET} -> ${YELLOW}$status${RESET} (off-air)"
+        else
+            printf "%b\n" "  ${GREEN}$folder_name${RESET} -> ${BLUE}$status${RESET} (active)"
+        fi
+    done
+
+    mv "$new_cache_file" "$TMDB_CACHE_FILE"
+    chmod 600 "$TMDB_CACHE_FILE"
+
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    printf "%b\n" "Checked: ${BLUE}$checked${RESET}  Skipped (already settled): ${BLUE}$skipped${RESET}  No tag/match: ${BLUE}$unmatched${RESET}"
 }
 
 # Function to check if a share component is consolidated (exists on 1 or fewer disks)
@@ -968,11 +1213,21 @@ find_best_disk_for_folder() {
     local TEMP_CANDIDATES
     TEMP_CANDIDATES=$(mktemp)
 
+    local folder_offair=false
+    if folder_is_offair "$(basename "$share_component")"; then folder_offair=true; fi
+
     for d_path in "${disk_paths[@]}"; do
         local disk_name="${d_path#/mnt/}"
 
         if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
             continue
+        fi
+
+        local disk_is_archive=false
+        if is_archive_disk "$disk_name"; then disk_is_archive=true; fi
+        if [ -n "${ARCHIVE_DISKS:-}" ]; then
+            if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then continue; fi
+            if [ "$folder_offair" = false ] && [ "$disk_is_archive" = true ]; then continue; fi
         fi
 
         local current_folder_on_disk_size=0
@@ -984,7 +1239,9 @@ find_best_disk_for_folder() {
         if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
 
         local DFREE="${DISK_FREE[$disk_name]:-0}"
-        if [ "$((DFREE - REQUIRED_SPACE))" -lt "$ACTIVE_MIN_FREE_KB" ]; then
+        local margin_kb="$ACTIVE_MIN_FREE_KB"
+        if [ "$disk_is_archive" = true ]; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+        if [ "$((DFREE - REQUIRED_SPACE))" -lt "$margin_kb" ]; then
             continue
         fi
 
@@ -1033,6 +1290,7 @@ interactive_consolidation() {
         printf "%b\n" "Safety margin set by -s flag: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
     fi
     ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
+    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
     echo ""
 
     local filter_consolidated=false
@@ -1373,11 +1631,21 @@ interactive_consolidation() {
 
         > "$IC_TEMP"
 
+        local ic_offair=false
+        if folder_is_offair "$(basename "$ic_sc")"; then ic_offair=true; fi
+
         for ic_d in "${ic_disk_paths[@]}"; do
             local ic_dname="${ic_d#/mnt/}"
 
             if is_disk_excluded_for_share "$ic_dname" "$BASE_SHARE"; then
                 continue
+            fi
+
+            local ic_is_archive=false
+            if is_archive_disk "$ic_dname"; then ic_is_archive=true; fi
+            if [ -n "${ARCHIVE_DISKS:-}" ]; then
+                if [ "$ic_offair" = true ] && [ "$ic_is_archive" = false ]; then continue; fi
+                if [ "$ic_offair" = false ] && [ "$ic_is_archive" = true ]; then continue; fi
             fi
 
             local ic_on_disk=0
@@ -1388,7 +1656,9 @@ interactive_consolidation() {
             if [ "$ic_req" -lt 0 ]; then ic_req=0; fi
 
             local ic_dfree="${IC_DISK_FREE[$ic_dname]:-0}"
-            if [ "$((ic_dfree - ic_req))" -lt "$ACTIVE_MIN_FREE_KB" ]; then continue; fi
+            local ic_margin_kb="$ACTIVE_MIN_FREE_KB"
+            if [ "$ic_is_archive" = true ]; then ic_margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+            if [ "$((ic_dfree - ic_req))" -lt "$ic_margin_kb" ]; then continue; fi
 
             local ic_fcount=0
             if [ -d "$ic_d/$ic_sc" ]; then
@@ -1501,6 +1771,7 @@ auto_plan_and_execute() {
     fi
 
     ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
+    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
     printf "%b\n" "Base Share: ${BLUE}$BASE_SHARE${RESET}"
     printf "%b\n" "Safety Margin: ${BLUE}$(numfmt --to=iec --from-unit=1K $ACTIVE_MIN_FREE_KB)${RESET} minimum free space"
 
@@ -1619,12 +1890,28 @@ auto_plan_and_execute() {
 
         > "$TEMP_CANDIDATES"
 
+        local folder_offair=false
+        if folder_is_offair "$(basename "$share_component")"; then folder_offair=true; fi
+
         for d_path in "${disk_paths[@]}"; do
             local disk_name="${d_path#/mnt/}"
 
             if is_disk_excluded_for_share "$disk_name" "$BASE_SHARE"; then
                 if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name excluded for this share.${RESET}"; fi
                 continue
+            fi
+
+            local disk_is_archive=false
+            if is_archive_disk "$disk_name"; then disk_is_archive=true; fi
+            if [ -n "${ARCHIVE_DISKS:-}" ]; then
+                if [ "$folder_offair" = true ] && [ "$disk_is_archive" = false ]; then
+                    if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name skipped - off-air folder routes to archive disk(s) only.${RESET}"; fi
+                    continue
+                fi
+                if [ "$folder_offair" = false ] && [ "$disk_is_archive" = true ]; then
+                    if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name skipped - archive disk reserved for off-air folders.${RESET}"; fi
+                    continue
+                fi
             fi
 
             local current_folder_on_disk_size=0
@@ -1636,8 +1923,10 @@ auto_plan_and_execute() {
             if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
 
             local DFREE="${DISK_FREE[$disk_name]}"
+            local margin_kb="$ACTIVE_MIN_FREE_KB"
+            if [ "$disk_is_archive" = true ]; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
 
-            if [ "$((DFREE - REQUIRED_SPACE))" -lt "$ACTIVE_MIN_FREE_KB" ]; then
+            if [ "$((DFREE - REQUIRED_SPACE))" -lt "$margin_kb" ]; then
                 if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name FAILED safety check.${RESET}"; fi
                 continue
             fi
@@ -1739,7 +2028,7 @@ if [ "$run_setup_wizard" = true ]; then
     exit 0
 fi
 
-if [ "$mode_set_by_arg" = false ] && [ "$share_set_by_arg" = false ]; then
+if [ "$run_tmdb_refresh" = false ] && [ "$mode_set_by_arg" = false ] && [ "$share_set_by_arg" = false ]; then
     printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
     printf "%b\n" "${CYAN}      UnRAID Consolidation Mode Selection      ${RESET}"
     printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
@@ -1764,6 +2053,11 @@ if [ "$share_set_by_arg" = false ]; then
     select_base_share
 else
     printf "%b\n" "${CYAN}Base Share set non-interactively: ${BLUE}$BASE_SHARE${RESET}"
+fi
+
+if [ "$run_tmdb_refresh" = true ]; then
+    refresh_tmdb_cache "$BASE_SHARE"
+    exit 0
 fi
 
 if [ "$auto_mode" = true ]; then
