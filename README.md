@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.2.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.3.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -66,6 +66,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
 * **Move-time estimate (New in v5.2.0):** Shows the total data size before executing, then times each folder's move and prints a live "Estimated time remaining" calibrated to the actual observed speed on your disks — no blind upfront guessing.
+* **Configured Options summary (New in v5.3.0):** Every run prints what's currently loaded from `.consld8.conf` — Pushover/mail/TMDB status, archive disks, every disk exclusion — right after the version banner, before any scanning begins.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
 

@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.2.0] (Latest)
+## [5.3.0] (Latest)
+
+### ✨ Added
+-   **Configured Options summary.** Every run now prints what's loaded from `.consld8.conf` right after the version banner — Pushover/mail/TMDB configured status, archive disks + margin, and every per-share disk exclusion currently set. Silently skipped when no config file exists yet. Shown in every mode, before any scanning begins.
+
+### 🧪 Verified
+-   Ran a full dry-run across all 907 real TVSHOWS folders (no letter filter): completed cleanly, zero errors, 354 folders identified as needing consolidation.
+
+---
+
+## [5.2.0]
 
 ### ✨ Added
 -   **Move-time estimate.** Before executing a plan, both modes now print the total data size across every folder being moved. During execution, each folder's move is timed (no blind upfront guessing) and the running observed throughput prints a live "Estimated time remaining" after every completed folder, calibrated to the actual measured speed on this run/these disks. Dry runs skip the live ETA (nothing real to time) but still show the plan size total.

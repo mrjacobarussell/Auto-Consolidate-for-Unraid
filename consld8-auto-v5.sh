@@ -1,9 +1,16 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.2.0)
-VERSION="5.2.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.3.0)
+VERSION="5.3.0"
 # --- Version Notes ---
+# v5.3.0: FEATURE - Every run now prints a "Configured Options" summary
+#         right after the version banner (when .consld8.conf exists):
+#         Pushover/mail/TMDB configured status, archive disks + margin,
+#         and every per-share disk exclusion currently set. Silently
+#         skipped when no config file exists yet. Shown in every mode,
+#         before any scanning begins.
+#
 # v5.2.0: FEATURE - Move-time estimate. Before executing a plan, both modes
 #         now print the total data size across every folder being moved.
 #         During execution, each folder's move is timed (no blind upfront
@@ -364,6 +371,43 @@ fi
 
 # Version banner: always prints first, in every mode (including -C), before anything else.
 printf "%b\n" "${CYAN}consld8-auto v${VERSION}${RESET}"
+
+# Configured options: show what's loaded from .consld8.conf, every run, every mode.
+if [ -f "$CONFIG_FILE" ]; then
+    printf "%b\n" "${CYAN}--- Configured Options (from $CONFIG_FILE) ---${RESET}"
+    if [ -n "${PUSHOVER_USER_KEY:-}" ] && [ -n "${PUSHOVER_API_TOKEN:-}" ]; then
+        printf "%b\n" "  Pushover: ${GREEN}configured${RESET}"
+    else
+        printf "%b\n" "  Pushover: ${YELLOW}not set${RESET}"
+    fi
+    if [ -n "${MAIL_TO:-}" ]; then
+        printf "%b\n" "  Mail reports: ${GREEN}${MAIL_TO}${RESET}"
+    else
+        printf "%b\n" "  Mail reports: ${YELLOW}not set${RESET}"
+    fi
+    if [ -n "${TMDB_API_KEY:-}" ]; then
+        printf "%b\n" "  TMDB classification: ${GREEN}configured${RESET}"
+    else
+        printf "%b\n" "  TMDB classification: ${YELLOW}not set${RESET}"
+    fi
+    if [ -n "${ARCHIVE_DISKS:-}" ]; then
+        printf "%b\n" "  Archive disks: ${GREEN}${ARCHIVE_DISKS}${RESET} (margin: ${BLUE}${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} GB${RESET})"
+    else
+        printf "%b\n" "  Archive disks: ${YELLOW}none${RESET}"
+    fi
+    cfg_excl_any=false
+    for cfg_excl_var in $(compgen -v "EXCLUDE_DISKS__" 2>/dev/null | sort); do
+        cfg_excl_val="${!cfg_excl_var}"
+        if [ -n "$cfg_excl_val" ]; then
+            printf "%b\n" "  Disk exclusion (${BLUE}${cfg_excl_var#EXCLUDE_DISKS__}${RESET}): ${GREEN}${cfg_excl_val}${RESET}"
+            cfg_excl_any=true
+        fi
+    done
+    if [ "$cfg_excl_any" = false ]; then
+        printf "%b\n" "  Disk exclusions: ${YELLOW}none${RESET}"
+    fi
+    printf "%b\n" "${CYAN}----------------------------------------------${RESET}"
+fi
 
 # --- Startup Banner: show usage and current run mode before any scanning (skipped for -C/-X) ---
 if [ "$run_setup_wizard" = false ] && [ "$run_tmdb_refresh" = false ]; then
