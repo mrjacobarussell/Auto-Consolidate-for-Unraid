@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.7.0] (Latest)
+## [5.7.1] (Latest)
+
+### ✨ Added
+-   Scan phases now print a random on-theme quip, Sonarr/Radarr-loading-screen style (`Reticulating fragmented splines...`, `Asking disk9 nicely to make some room...`, etc.) alongside the existing `"Scanning..."`/`"Generating Consolidation Plan..."` lines. Purely cosmetic, no behavior change.
+
+---
+
+## [5.7.0]
 
 ### ✨ Added
 -   **`-X` now asks about unmatched shows at the end of the run.** A folder with a TVDB tag that TMDB couldn't resolve gets collected during the scan (untagged folders are excluded from this — nothing to key an override against). If any turned up, `-X` offers to resolve them one at a time: mark Active, mark Off-air, or skip (asked again next run).

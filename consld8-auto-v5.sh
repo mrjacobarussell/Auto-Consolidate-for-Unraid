@@ -1,9 +1,15 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.7.0)
-VERSION="5.7.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.7.1)
+VERSION="5.7.1"
 # --- Version Notes ---
+# v5.7.1: FEATURE - Scan phases now print a random on-theme quip, Sonarr/
+#         Radarr-loading-screen style ("Reticulating fragmented splines...",
+#         "Asking disk9 nicely to make some room...", etc.) alongside the
+#         existing "Scanning..."/"Generating Consolidation Plan..." lines.
+#         Purely cosmetic - picked from SCAN_QUIPS, no behavior change.
+#
 # v5.7.0: FEATURE - -X now asks about unmatched shows at the end of the run.
 #         A folder with a TVDB tag that TMDB couldn't resolve gets collected
 #         during the scan (untagged folders are skipped from this - nothing
@@ -779,6 +785,36 @@ format_duration() {
     fi
 }
 
+# --- Scan-phase quips, Sonarr/Radarr-loading-screen style but on-theme ---
+SCAN_QUIPS=(
+    "Herding fragmented episodes into one disk-shaped pen..."
+    "Asking disk9 nicely to make some room..."
+    "Negotiating a peace treaty between disk4 and disk7..."
+    "Counting bytes you'll probably never actually rewatch..."
+    "Untangling fourteen seasons of soap opera continuity..."
+    "Politely asking rsync not to judge your backlog..."
+    "Reticulating fragmented splines..."
+    "Checking if Walter White ever actually left..."
+    "Spinning up disks that would rather be sleeping..."
+    "Bribing the array controller with free electrons..."
+    "Consulting the ancient scrolls of /mnt/user..."
+    "Making sure Breaking Bad isn't secretly scattered across 6 disks..."
+    "Asking TMDB if that show got cancelled again..."
+    "Pretending du -s is instant..."
+    "Scanning... definitely not judging your taste in shows..."
+    "Convincing disk1 it has room for one more season..."
+    "Calculating how many seasons of The Office this really is..."
+    "Double-checking nobody is still watching on disk8..."
+    "Summoning the ghost of trinapicot's original diskmv..."
+    "Measuring fragmentation in units of pure disappointment..."
+)
+
+# Prints one random scan-phase quip, in a playful color.
+print_scan_quip() {
+    local idx=$((RANDOM % ${#SCAN_QUIPS[@]}))
+    printf "%b\n" "${YELLOW}${SCAN_QUIPS[$idx]}${RESET}"
+}
+
 # --- Snapshot free space (KB) per disk into the nameref array passed as $1 ---
 snapshot_disk_free() {
     local -n _snap="$1"
@@ -1448,6 +1484,7 @@ init_disk_state() {
     local share_path_relative="${BASE_SHARE#/mnt/user/}"
 
     printf "%b\n" "Scanning initial disk state..."
+    print_scan_quip
     for d_path in "${disk_paths[@]}"; do
         local disk_name="${d_path#/mnt/}"
         local current_free
@@ -1612,6 +1649,7 @@ interactive_consolidation() {
     fi
 
     printf "%b\n" "Scanning for subfolders in ${BLUE}$BASE_SHARE${RESET}..."
+    print_scan_quip
 
     local all_folders=()
     # Use -print0 / read -d '' to safely handle folder names with spaces
@@ -2171,6 +2209,7 @@ auto_plan_and_execute() {
 
     echo ""
     echo "Generating Consolidation Plan (Prioritizing File Count > Free Space Fallback)..."
+    print_scan_quip
 
     local TEMP_CANDIDATES
     TEMP_CANDIDATES=$(mktemp)
