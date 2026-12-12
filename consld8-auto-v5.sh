@@ -1,9 +1,20 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.6.0)
-VERSION="5.6.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.6.1)
+VERSION="5.6.1"
 # --- Version Notes ---
+# v5.6.1: FIX - The -C wizard's Archive Disks prompt had no y/n gate like
+#         every other section, and a blank Enter there meant "clear it" -
+#         running -C to touch something else and just pressing through
+#         wiped the saved archive disk list and margin. Now matches the
+#         same "Configure/update? (y/n)" pattern as Pushover/Mail/TMDB:
+#         skip leaves it untouched, only an explicit yes lets blank mean
+#         clear.
+#         FEATURE - Interactive Mode's folder-filter prompt (fragmented-
+#         only vs. show-all) now defaults to fragmented-only on a bare
+#         Enter, matching its own "(Recommended)" label.
+#
 # v5.6.0: FEATURE - Interactive picker now shows disk count + % fragmented
 #         to the right of each folder, e.g. "5 disks, 3% frag" - % is the
 #         share of bytes NOT on whichever disk already holds the most, so
@@ -640,44 +651,52 @@ configure_notifications() {
 
     printf "%b\n" "${CYAN}--- Archive Disks (optional, current: ${BLUE}${archive_status}${RESET}${CYAN}) ---${RESET}"
     echo "Disks tagged here are preferred (and packed tighter) for off-air shows, and"
-    echo "excluded entirely from still-airing shows. Leave blank to disable this feature."
-    local arc_avail_disks=() arc_avail_names=() arc_ad
-    get_disk_paths arc_avail_disks
-    for arc_ad in "${arc_avail_disks[@]}"; do arc_avail_names+=("${arc_ad#/mnt/}"); done
-    echo "Available disks: ${arc_avail_names[*]}"
-    read -r -p "Archive disk(s), comma-separated (e.g. disk9), or blank to clear: " archive_input
+    echo "excluded entirely from still-airing shows."
+    read -r -p "Configure/update archive disks? (y/n): " setup_archive_choice
+    case "$setup_archive_choice" in
+        [Yy]*)
+            local arc_avail_disks=() arc_avail_names=() arc_ad
+            get_disk_paths arc_avail_disks
+            for arc_ad in "${arc_avail_disks[@]}"; do arc_avail_names+=("${arc_ad#/mnt/}"); done
+            echo "Available disks: ${arc_avail_names[*]}"
+            read -r -p "Archive disk(s), comma-separated (e.g. disk9), or blank to clear: " archive_input
 
-    local arc_tokens=() arc_valid=() arc_bad=()
-    IFS=',' read -r -a arc_tokens <<< "$archive_input"
-    local arc_tok arc_found
-    for arc_tok in "${arc_tokens[@]}"; do
-        arc_tok="$(echo "$arc_tok" | tr -d '[:space:]')"
-        [ -z "$arc_tok" ] && continue
-        arc_found=false
-        for arc_ad in "${arc_avail_names[@]}"; do
-            if [ "$arc_ad" = "$arc_tok" ]; then arc_found=true; break; fi
-        done
-        if [ "$arc_found" = true ]; then
-            arc_valid+=("$arc_tok")
-        else
-            arc_bad+=("$arc_tok")
-        fi
-    done
-    if [ ${#arc_bad[@]} -gt 0 ]; then
-        printf "%b\n" "${YELLOW}Warning: ignoring unknown disk name(s): ${arc_bad[*]}${RESET}"
-    fi
-    cfg_archive_disks=$(IFS=,; echo "${arc_valid[*]}")
-    if [ -n "$cfg_archive_disks" ]; then
-        printf "%b\n" "${GREEN}Archive disk(s) set: $cfg_archive_disks${RESET}"
-        read -r -p "Safety margin for archive disks in GB (default ${DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}): " archive_margin_input
-        if [[ "$archive_margin_input" =~ ^[0-9]+$ ]]; then
-            cfg_archive_safety_gb="$archive_margin_input"
-        elif [ -z "$cfg_archive_safety_gb" ]; then
-            cfg_archive_safety_gb="$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB"
-        fi
-    else
-        printf "%b\n" "${YELLOW}No archive disks set — off-air classification has no effect on disk routing.${RESET}"
-    fi
+            local arc_tokens=() arc_valid=() arc_bad=()
+            IFS=',' read -r -a arc_tokens <<< "$archive_input"
+            local arc_tok arc_found
+            for arc_tok in "${arc_tokens[@]}"; do
+                arc_tok="$(echo "$arc_tok" | tr -d '[:space:]')"
+                [ -z "$arc_tok" ] && continue
+                arc_found=false
+                for arc_ad in "${arc_avail_names[@]}"; do
+                    if [ "$arc_ad" = "$arc_tok" ]; then arc_found=true; break; fi
+                done
+                if [ "$arc_found" = true ]; then
+                    arc_valid+=("$arc_tok")
+                else
+                    arc_bad+=("$arc_tok")
+                fi
+            done
+            if [ ${#arc_bad[@]} -gt 0 ]; then
+                printf "%b\n" "${YELLOW}Warning: ignoring unknown disk name(s): ${arc_bad[*]}${RESET}"
+            fi
+            cfg_archive_disks=$(IFS=,; echo "${arc_valid[*]}")
+            if [ -n "$cfg_archive_disks" ]; then
+                printf "%b\n" "${GREEN}Archive disk(s) set: $cfg_archive_disks${RESET}"
+                read -r -p "Safety margin for archive disks in GB (default ${DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}): " archive_margin_input
+                if [[ "$archive_margin_input" =~ ^[0-9]+$ ]]; then
+                    cfg_archive_safety_gb="$archive_margin_input"
+                elif [ -z "$cfg_archive_safety_gb" ]; then
+                    cfg_archive_safety_gb="$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB"
+                fi
+            else
+                printf "%b\n" "${YELLOW}Archive disks cleared — off-air classification has no effect on disk routing.${RESET}"
+            fi
+            ;;
+        *)
+            printf "%b\n" "${YELLOW}Left unchanged: ${archive_status}${RESET}"
+            ;;
+    esac
     echo ""
 
     {
@@ -1501,13 +1520,13 @@ interactive_consolidation() {
 
     printf "%b\n" "${CYAN}--- Folder Filtering ---${RESET}"
     echo "Do you want to exclude folders that are already consolidated (only on one disk)?"
-    printf "%b\n" "  ${GREEN}1${RESET}) Yes, only show fragmented folders (Recommended)."
+    printf "%b\n" "  ${GREEN}1${RESET}) Yes, only show fragmented folders (Recommended) [Enter = this]"
     printf "%b\n" "  ${GREEN}2${RESET}) No, show all folders (Consolidated and Fragmented)."
 
     while true; do
-        read -r -p "Select filter option (1 or 2): " FILTER_SELECTION
+        read -r -p "Select filter option (1 or 2) [Enter = 1]: " FILTER_SELECTION
         case "$FILTER_SELECTION" in
-            1)
+            ""|1)
                 filter_consolidated=true
                 printf "%b\n" "${YELLOW}Filter set: Only Fragmented folders will be listed.${RESET}"
                 break

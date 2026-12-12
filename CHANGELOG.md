@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.6.0] (Latest)
+## [5.6.1] (Latest)
+
+### 🩹 Fixed
+-   **Critical: the `-C` wizard's Archive Disks prompt had no y/n gate like every other section**, and a blank Enter there meant "clear it." Running `-C` to touch something else (Pushover, mail, TMDB) and just pressing through wiped the saved archive disk list and margin. Now matches the same "Configure/update? (y/n)" pattern as the other sections — skip leaves it untouched, only an explicit yes lets blank mean clear.
+
+### ✨ Added
+-   Interactive Mode's folder-filter prompt (fragmented-only vs. show-all) now defaults to fragmented-only on a bare Enter, matching its own "(Recommended)" label.
+
+---
+
+## [5.6.0]
 
 ### ✨ Added
 -   **Fragmentation stats in the interactive picker.** Each folder now shows disk count + % fragmented to the right, e.g. `5 disks, 3% frag`. The percentage is the share of bytes *not* on whichever disk already holds the most — a folder spread across 5 disks but 97% consolidated onto one of them reads as low-fragmentation, not alarming. Precomputed once up front alongside size/status, so redraws stay instant. Verified against real TVSHOWS data (a 5-disk show that was actually only 3% fragmented, mostly stray leftover files).
