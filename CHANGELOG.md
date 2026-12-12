@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.5.0] (Latest)
+## [5.6.0] (Latest)
+
+### ✨ Added
+-   **Fragmentation stats in the interactive picker.** Each folder now shows disk count + % fragmented to the right, e.g. `5 disks, 3% frag`. The percentage is the share of bytes *not* on whichever disk already holds the most — a folder spread across 5 disks but 97% consolidated onto one of them reads as low-fragmentation, not alarming. Precomputed once up front alongside size/status, so redraws stay instant. Verified against real TVSHOWS data (a 5-disk show that was actually only 3% fragmented, mostly stray leftover files).
+
+### 🩹 Fixed
+-   The `●`/`◐` status icons in the interactive picker were backwards relative to their own legend — a genuinely fragmented folder showed the "already on one disk" icon and vice versa. Fixed the assignment logic to match the legend.
+
+---
+
+## [5.5.0]
 
 ### ✨ Added
 -   **Archive rebalancing is bidirectional again, proactively.** An active show sitting on an archive disk (revived after being archived, or just predating the feature) now gets freed back off it automatically, same as off-air shows get moved onto one. Runs on every normal scan — in practice this only ever touches the rare folder actually on the wrong side of the boundary, not the whole active library. (Supersedes the one-directional-only decision in 5.4.0.)

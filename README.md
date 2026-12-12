@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.5.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.6.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -63,6 +63,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **"Try to consolidate?" confirm (New in v4.2.0):** Interactive Mode asks once, right after you pick folders, before any disk scanning begins.
 * **Multi-pool aware (Fixed in v4.2.1):** Discovers every configured pool (e.g. `cache`, plus any additional named pool) read-only from unRAID's own pool config, not just a hardcoded `/mnt/cache` — a second/third pool is scanned and usable as a destination too.
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
+* **Fragmentation stats in the picker (New in v5.6.0):** Each folder shows disk count + % fragmented to the right, e.g. `5 disks, 3% frag` — the % is bytes *not* on the biggest-holding disk, so a folder spread across many disks but mostly consolidated onto one reads as low-fragmentation at a glance.
 * **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
 * **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
 * **Archive rebalancing (New in v5.4.0, bidirectional since v5.5.0):** An off-air show already sitting on a normal disk gets picked back up and moved onto an archive disk; an active show that ends up on an archive disk (revived after archiving, or just predating the feature) gets freed back off it. Both run proactively on every scan — in practice this only touches the rare folder actually on the wrong side of the boundary. Off-air folders fall back to a normal disk if no archive disk has room, so they're never stuck unconsolidated.

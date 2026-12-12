@@ -1,9 +1,20 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.5.0)
-VERSION="5.5.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.6.0)
+VERSION="5.6.0"
 # --- Version Notes ---
+# v5.6.0: FEATURE - Interactive picker now shows disk count + % fragmented
+#         to the right of each folder, e.g. "5 disks, 3% frag" - % is the
+#         share of bytes NOT on whichever disk already holds the most, so
+#         a folder spread across many disks but 95% consolidated onto one
+#         of them reads as low-fragmentation, not alarming. Precomputed
+#         once up front alongside size/status, same as those.
+#         FIX - The ●/◐ status icons were backwards relative to their own
+#         legend: a truly fragmented folder showed the "already on one
+#         disk" icon and vice versa. Fixed the assignment to match the
+#         legend instead of changing the legend.
+#
 # v5.5.0: FEATURE - Archive rebalancing is bidirectional again, proactively:
 #         an active show sitting on an archive disk (revived after being
 #         archived, or just predating the feature) now gets freed back off
@@ -1567,19 +1578,44 @@ interactive_consolidation() {
         toggled[$i]="false"
     done
 
-    # Precompute size + consolidation-status per folder ONCE — redraws just read these
-    # cached arrays instead of re-running du/find on every arrow key press.
-    local folder_size_fmt=() folder_status_icon=()
+    # Precompute size + consolidation-status + fragmentation stats per folder ONCE —
+    # redraws just read these cached arrays instead of re-running du/find on every
+    # arrow key press.
+    local precompute_disk_paths=()
+    get_disk_paths precompute_disk_paths
+    local folder_size_fmt=() folder_status_icon=() folder_frag_info=()
     for (( i=0; i<${#display_folders[@]}; i++ )); do
         local folder="${display_folders[$i]}"
         local folder_size_kb
         folder_size_kb=$(du -s "$BASE_SHARE/$folder" 2>/dev/null | cut -f 1)
         folder_size_fmt[$i]=$(numfmt --to=iec --from-unit=1K "${folder_size_kb:-0}")
         local share_component="${BASE_SHARE#/mnt/user/}/$folder"
-        if is_consolidated "$share_component"; then
-            folder_status_icon[$i]="${GREEN}●${RESET}"
-        else
+
+        local frag_total_kb=0 frag_max_kb=0 frag_disk_count=0
+        local pc_d_path
+        for pc_d_path in "${precompute_disk_paths[@]}"; do
+            if [ -d "$pc_d_path/$share_component" ]; then
+                if [ -n "$(find "$pc_d_path/$share_component" -mindepth 1 -type f 2>/dev/null | head -n1)" ]; then
+                    local pc_disk_kb
+                    pc_disk_kb=$(du -s "$pc_d_path/$share_component" 2>/dev/null | cut -f 1)
+                    pc_disk_kb="${pc_disk_kb:-0}"
+                    frag_total_kb=$((frag_total_kb + pc_disk_kb))
+                    frag_disk_count=$((frag_disk_count + 1))
+                    if [ "$pc_disk_kb" -gt "$frag_max_kb" ]; then frag_max_kb="$pc_disk_kb"; fi
+                fi
+            fi
+        done
+
+        if [ "$frag_disk_count" -le 1 ]; then
             folder_status_icon[$i]="${YELLOW}◐${RESET}"
+            folder_frag_info[$i]="${BLUE}1 disk${RESET}"
+        else
+            folder_status_icon[$i]="${GREEN}●${RESET}"
+            local frag_pct=0
+            if [ "$frag_total_kb" -gt 0 ]; then
+                frag_pct=$(( (frag_total_kb - frag_max_kb) * 100 / frag_total_kb ))
+            fi
+            folder_frag_info[$i]="${BLUE}${frag_disk_count} disks, ${frag_pct}% frag${RESET}"
         fi
     done
 
@@ -1609,7 +1645,7 @@ interactive_consolidation() {
         printf '\033[H\033[2J'
         printf "%b\n" "${CYAN}╭─ Select Folders to Consolidate ${BLUE}($BASE_SHARE)${CYAN} ─╮${RESET}"
         printf "%b\n" "${CYAN}│${RESET} ${GREEN}↑/↓${RESET} move  ${GREEN}Space${RESET} toggle  ${GREEN}Enter${RESET} done  ${GREEN}A${RESET} all/none  |  or type ${GREEN}1-6${RESET} / ${GREEN}1,3,5${RESET} / ${GREEN}1-3,6${RESET} + Enter"
-        printf "%b\n" "${CYAN}│${RESET} ${GREEN}●${RESET} fragmented   ${YELLOW}◐${RESET} already on one disk"
+        printf "%b\n" "${CYAN}│${RESET} ${GREEN}●${RESET} fragmented   ${YELLOW}◐${RESET} already on one disk   ${BLUE}(disks, % frag)${RESET} shown on the right"
         echo ""
 
         local end=$(( window_start + viewport_size ))
@@ -1621,7 +1657,7 @@ interactive_consolidation() {
             local marker cursor_mark
             if [ "${toggled[$i]}" = "true" ]; then marker="${GREEN}[x]${RESET}"; else marker="[ ]"; fi
             if [ "$i" -eq "$cursor" ]; then cursor_mark="${YELLOW}▶${RESET}"; else cursor_mark=" "; fi
-            printf "%b\n" " $cursor_mark $marker ${folder_status_icon[$i]} ${GREEN}$((i+1))${CYAN}.${RESET} ${display_folders[$i]} ${BLUE}(${folder_size_fmt[$i]})${RESET}"
+            printf "%b\n" " $cursor_mark $marker ${folder_status_icon[$i]} ${GREEN}$((i+1))${CYAN}.${RESET} ${display_folders[$i]} ${BLUE}(${folder_size_fmt[$i]})${RESET}  ${folder_frag_info[$i]}"
         done
         if [ "$end" -lt "$total" ]; then
             printf "%b\n" "  ${BLUE}  ↓ $((total - end)) more below${RESET}"
