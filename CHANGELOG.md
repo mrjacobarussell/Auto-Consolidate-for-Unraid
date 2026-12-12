@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.4.0] (Latest)
+## [5.4.1] (Latest)
+
+### 🩹 Fixed
+-   **Critical: `-X` died mid-scan the moment any folder's TVDB tag had no corresponding TMDB match.** `tmdb_find_by_tvdb()`'s pipeline ended in `grep`, and grep exits 1 on no-match — not an error, just an empty result, but under `set -e` it killed the whole cache refresh instantly. Confirmed live on a real `-X` run partway through 907 folders. Guarded with `|| true` so a no-match now correctly falls through to the existing "no TMDB match" handling instead of aborting.
+
+---
+
+## [5.4.0]
 
 ### ✨ Added
 -   **Archive rebalancing.** A folder already on a single disk used to be invisible to the scanner ("already consolidated, nothing to do") even if that disk was wrong for it. Now an off-air show sitting on a normal disk (not yet on an archive disk) gets picked back up and replanned onto an archive disk, same as any fragmented folder.

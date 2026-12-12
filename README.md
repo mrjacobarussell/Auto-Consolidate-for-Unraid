@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.4.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.4.1)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 

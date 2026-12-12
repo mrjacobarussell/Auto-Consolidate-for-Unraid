@@ -1,9 +1,18 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.4.0)
-VERSION="5.4.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.4.1)
+VERSION="5.4.1"
 # --- Version Notes ---
+# v5.4.1: FIX - Critical: -X died mid-scan the moment any folder's TVDB tag
+#         had no corresponding TMDB match. tmdb_find_by_tvdb()'s pipeline
+#         ended in 'grep', and grep exits 1 on no-match - not an error, just
+#         an empty result, but under 'set -e' it killed the whole cache
+#         refresh instantly. Confirmed live on a real -X run partway through
+#         907 folders. Guarded with '|| true' so a no-match now correctly
+#         falls through to the existing "no TMDB match" handling instead of
+#         aborting.
+#
 # v5.4.0: FEATURE - Archive rebalancing. A folder already on a single disk
 #         used to be invisible to the scanner ("already consolidated,
 #         nothing to do") even if that disk was wrong for it. Now an
@@ -951,7 +960,7 @@ tmdb_find_by_tvdb() {
     local tvdb_id="$1"
     local resp
     resp=$(tmdb_api_get "/find/${tvdb_id}?external_source=tvdb_id" "$TMDB_API_KEY")
-    echo "$resp" | grep -o '"id":[0-9]*' | head -n1 | grep -o '[0-9]*'
+    echo "$resp" | grep -o '"id":[0-9]*' | head -n1 | grep -o '[0-9]*' || true
 }
 
 # Fetch a TMDB show's status string (e.g. "Returning Series", "Ended", "Canceled"). Echoes it, or nothing on failure.
