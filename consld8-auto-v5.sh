@@ -1,9 +1,19 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.1.1)
-VERSION="5.1.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.2.0)
+VERSION="5.2.0"
 # --- Version Notes ---
+# v5.2.0: FEATURE - Move-time estimate. Before executing a plan, both modes
+#         now print the total data size across every folder being moved.
+#         During execution, each folder's move is timed (no blind upfront
+#         guessing) and the running observed throughput is used to print a
+#         live "Estimated time remaining" after every completed folder,
+#         based on actual measured speed on this run/these disks. Dry runs
+#         skip the live ETA (nothing real to time) but still show the plan
+#         size total. Verified live: real multi-disk test move showed
+#         correct per-folder duration and overall totals.
+#
 # v5.1.1: FIX - Critical: the bare `rsync ...` call in execute_move() was
 #         never guarded, so under 'set -e' ANY nonzero rsync exit (not just
 #         a signal interruption - network blips, permission errors, a full
@@ -617,6 +627,22 @@ send_mail_report() {
         return 1
     fi
     echo "$body" | mail -s "$subject" "$MAIL_TO"
+}
+
+# --- Format a duration in seconds as "Xh Ym", "Ym Zs", or "Zs" ---
+format_duration() {
+    local total_seconds="$1"
+    if [ "$total_seconds" -lt 0 ]; then total_seconds=0; fi
+    local h=$((total_seconds / 3600))
+    local m=$(((total_seconds % 3600) / 60))
+    local s=$((total_seconds % 60))
+    if [ "$h" -gt 0 ]; then
+        printf "%dh %dm" "$h" "$m"
+    elif [ "$m" -gt 0 ]; then
+        printf "%dm %ds" "$m" "$s"
+    else
+        printf "%ds" "$s"
+    fi
 }
 
 # --- Snapshot free space (KB) per disk into the nameref array passed as $1 ---
@@ -1634,6 +1660,7 @@ interactive_consolidation() {
     printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
 
     local PLAN_ARRAY=()
+    local PLAN_SIZES_KB=()
     local IC_TEMP
     IC_TEMP=$(mktemp)
 
@@ -1698,6 +1725,7 @@ interactive_consolidation() {
             PLAN_ARRAY+=("$ic_sc|$ic_best")
             local ic_sz=0
             ic_sz=$(du -s "$BASE_SHARE/$(basename "$ic_sc")" 2>/dev/null | cut -f 1) || ic_sz=0
+            PLAN_SIZES_KB+=("${ic_sz:-0}")
             local ic_fmt
             ic_fmt=$(numfmt --to=iec --from-unit=1K "${ic_sz:-0}")
             printf "%b\n" "  ${GREEN}[PLAN]${RESET} '${ic_sc}' -> ${BLUE}$ic_best${RESET} (${YELLOW}$ic_fmt${RESET})"
@@ -1744,17 +1772,44 @@ interactive_consolidation() {
     local TOTAL_MOVES=${#PLAN_ARRAY[@]}
     local CURRENT_MOVE_INDEX=1
 
-    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET}"
+    local PLAN_TOTAL_KB=0
+    local plan_size_item
+    for plan_size_item in "${PLAN_SIZES_KB[@]}"; do PLAN_TOTAL_KB=$((PLAN_TOTAL_KB + plan_size_item)); done
+    local MOVE_BYTES_DONE_KB=0
+    local MOVE_SECONDS_DONE=0
+    local plan_total_fmt
+    plan_total_fmt=$(numfmt --to=iec --from-unit=1K "$PLAN_TOTAL_KB")
+
+    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET} (${BLUE}${plan_total_fmt}${RESET} total)"
 
     for plan_item in "${PLAN_ARRAY[@]}"; do
         local SRCDIR="${plan_item%|*}"
         local DESTDISK="${plan_item#*|}"
+        local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
 
         printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
         printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' -> '${DESTDISK}'${RESET}"
         printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        local move_start=$SECONDS
         execute_move "$SRCDIR" "$DESTDISK"
-        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET}"
+        local move_elapsed=$((SECONDS - move_start))
+        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET} (${BLUE}$(format_duration "$move_elapsed")${RESET})"
+
+        MOVE_BYTES_DONE_KB=$((MOVE_BYTES_DONE_KB + item_size_kb))
+        MOVE_SECONDS_DONE=$((MOVE_SECONDS_DONE + move_elapsed))
+
+        if [ "$dry_run" = false ] && [ "$MOVE_SECONDS_DONE" -gt 0 ] && [ "$CURRENT_MOVE_INDEX" -lt "$TOTAL_MOVES" ]; then
+            local throughput_kb_s=$((MOVE_BYTES_DONE_KB / MOVE_SECONDS_DONE))
+            if [ "$throughput_kb_s" -gt 0 ]; then
+                local remaining_kb=$((PLAN_TOTAL_KB - MOVE_BYTES_DONE_KB))
+                local eta_seconds=$((remaining_kb / throughput_kb_s))
+                local rate_fmt eta_fmt
+                rate_fmt=$(numfmt --to=iec --from-unit=1K "$throughput_kb_s")
+                eta_fmt=$(format_duration "$eta_seconds")
+                printf "%b\n" "${CYAN}  Observed rate: ${BLUE}${rate_fmt}/s${RESET}${CYAN}. Estimated time remaining: ${BLUE}${eta_fmt}${RESET}${CYAN} ($((TOTAL_MOVES - CURRENT_MOVE_INDEX)) folder(s) left).${RESET}"
+            fi
+        fi
+
         CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
     done
 
@@ -1850,6 +1905,7 @@ auto_plan_and_execute() {
     init_disk_state
 
     PLAN_ARRAY=()
+    PLAN_SIZES_KB=()
 
     echo ""
     echo "Generating Consolidation Plan (Prioritizing File Count > Free Space Fallback)..."
@@ -1974,6 +2030,7 @@ auto_plan_and_execute() {
 
             # Use | as delimiter in plan array entries — safe even if share_component has spaces
             PLAN_ARRAY+=("$share_component|$BEST_DEST_DISK")
+            PLAN_SIZES_KB+=("$TOTAL_FOLDER_SIZE")
 
             if [ "$scan_verbosity_mode" -ne 3 ]; then
                 printf "%b\n" "  ${GREEN}[PLAN]: Consolidate '${share_component}' -> ${BLUE}$BEST_DEST_DISK${RESET} (Size: $(numfmt --to=iec --from-unit=1K $TOTAL_FOLDER_SIZE))"
@@ -2016,19 +2073,46 @@ auto_plan_and_execute() {
     local TOTAL_MOVES=${#PLAN_ARRAY[@]}
     local CURRENT_MOVE_INDEX=1
 
-    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET}"
+    local PLAN_TOTAL_KB=0
+    local plan_size_item
+    for plan_size_item in "${PLAN_SIZES_KB[@]}"; do PLAN_TOTAL_KB=$((PLAN_TOTAL_KB + plan_size_item)); done
+    local MOVE_BYTES_DONE_KB=0
+    local MOVE_SECONDS_DONE=0
+    local plan_total_fmt
+    plan_total_fmt=$(numfmt --to=iec --from-unit=1K "$PLAN_TOTAL_KB")
+
+    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET} (${BLUE}${plan_total_fmt}${RESET} total)"
 
     for plan_item in "${PLAN_ARRAY[@]}"; do
         # Split on | so spaces in SRCDIR are preserved correctly
         local SRCDIR="${plan_item%|*}"
         local DESTDISK="${plan_item#*|}"
+        local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
 
         printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
         printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' to '${DESTDISK}'${RESET}"
         printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        local move_start=$SECONDS
         execute_move "$SRCDIR" "$DESTDISK"
+        local move_elapsed=$((SECONDS - move_start))
 
-        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET}"
+        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET} (${BLUE}$(format_duration "$move_elapsed")${RESET})"
+
+        MOVE_BYTES_DONE_KB=$((MOVE_BYTES_DONE_KB + item_size_kb))
+        MOVE_SECONDS_DONE=$((MOVE_SECONDS_DONE + move_elapsed))
+
+        if [ "$dry_run" = false ] && [ "$MOVE_SECONDS_DONE" -gt 0 ] && [ "$CURRENT_MOVE_INDEX" -lt "$TOTAL_MOVES" ]; then
+            local throughput_kb_s=$((MOVE_BYTES_DONE_KB / MOVE_SECONDS_DONE))
+            if [ "$throughput_kb_s" -gt 0 ]; then
+                local remaining_kb=$((PLAN_TOTAL_KB - MOVE_BYTES_DONE_KB))
+                local eta_seconds=$((remaining_kb / throughput_kb_s))
+                local rate_fmt eta_fmt
+                rate_fmt=$(numfmt --to=iec --from-unit=1K "$throughput_kb_s")
+                eta_fmt=$(format_duration "$eta_seconds")
+                printf "%b\n" "${CYAN}  Observed rate: ${BLUE}${rate_fmt}/s${RESET}${CYAN}. Estimated time remaining: ${BLUE}${eta_fmt}${RESET}${CYAN} ($((TOTAL_MOVES - CURRENT_MOVE_INDEX)) folder(s) left).${RESET}"
+            fi
+        fi
+
         CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
     done
 

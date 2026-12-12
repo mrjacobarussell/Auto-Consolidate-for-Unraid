@@ -4,7 +4,15 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.1.1] (Latest)
+## [5.2.0] (Latest)
+
+### ✨ Added
+-   **Move-time estimate.** Before executing a plan, both modes now print the total data size across every folder being moved. During execution, each folder's move is timed (no blind upfront guessing) and the running observed throughput prints a live "Estimated time remaining" after every completed folder, calibrated to the actual measured speed on this run/these disks. Dry runs skip the live ETA (nothing real to time) but still show the plan size total.
+-   Verified live with a real multi-disk test move: correct per-folder duration and overall totals.
+
+---
+
+## [5.1.1]
 
 ### 🩹 Fixed
 -   **Critical: the bare `rsync` call in `execute_move()` was never guarded.** Under `set -e`, *any* nonzero rsync exit — not just a signal interruption, but network blips, permission errors, a full disk — killed the whole script instantly via the generic `[FATAL]` trap. The intended `"WARNING: Rsync failed, skipping cleanup"` branch was unreachable dead code; confirmed live when rsync was interrupted mid-transfer by an external signal while running under `screen`.
