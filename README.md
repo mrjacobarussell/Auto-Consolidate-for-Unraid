@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.3.0)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.3.1)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -181,7 +181,7 @@ From then on, `disk1` and `disk2` will never be picked as a new destination for 
 
 ### 4. Off-air Classification + Archive Disks Example
 
-Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {tvdb-81189}`, and a free [TMDB API key](https://www.themoviedb.org/settings/api).
+Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {tvdb-81189}`, and a free [TMDB API key or Read Access Token](https://www.themoviedb.org/settings/api) — either the classic v3 key or the newer v4 JWT works, auto-detected.
 
 ```bash
 ./consld8-auto-v5.sh -C

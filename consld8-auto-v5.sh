@@ -1,9 +1,18 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.3.0)
-VERSION="5.3.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v5.3.1)
+VERSION="5.3.1"
 # --- Version Notes ---
+# v5.3.1: FIX - TMDB classification only accepted a classic v3 API key
+#         (?api_key= query param). A v4 Read Access Token (the long JWT
+#         TMDB's own site now shows first) was sent the same way and
+#         rejected with "Invalid API key". Now auto-detects token shape
+#         (a JWT contains two literal dots) and uses an Authorization:
+#         Bearer header for v4 tokens automatically - both formats work
+#         with no user-facing config difference. Verified live against
+#         the real TMDB API with an actual v4 token.
+#
 # v5.3.0: FEATURE - Every run now prints a "Configured Options" summary
 #         right after the version banner (when .consld8.conf exists):
 #         Pushover/mail/TMDB configured status, archive disks + margin,
@@ -565,11 +574,11 @@ configure_notifications() {
     read -r -p "Configure/update TMDB classification? (y/n): " setup_tmdb_choice
     case "$setup_tmdb_choice" in
         [Yy]*)
-            read -r -p "TMDB API key (v3 auth): " cfg_tmdb_api_key
+            read -r -p "TMDB API key (v3) or Read Access Token (v4 JWT) - either works: " cfg_tmdb_api_key
             if [ -n "$cfg_tmdb_api_key" ]; then
                 printf "%b\n" "${CYAN}Testing TMDB API key...${RESET}"
                 local tmdb_test_resp
-                tmdb_test_resp=$(curl -s "https://api.themoviedb.org/3/tv/1396?api_key=${cfg_tmdb_api_key}")
+                tmdb_test_resp=$(tmdb_api_get "/tv/1396" "$cfg_tmdb_api_key")
                 if [[ "$tmdb_test_resp" == *'"status"'* ]]; then
                     printf "%b\n" "${GREEN}TMDB API key works.${RESET}"
                 else
@@ -909,11 +918,26 @@ extract_tvdb_id() {
     fi
 }
 
+# GET a TMDB v3 API path, auto-detecting auth style: a v4 Read Access Token (JWT,
+# contains two literal dots, e.g. 'eyJ...') uses an Authorization: Bearer header;
+# a classic v3 API key uses the ?api_key= query param. Takes the given key as $1.
+tmdb_api_get() {
+    local path_and_query="$1"
+    local key="$2"
+    if [[ "$key" == *.*.* ]]; then
+        curl -s -H "Authorization: Bearer ${key}" "https://api.themoviedb.org/3${path_and_query}" 2>/dev/null
+    else
+        local sep="?"
+        [[ "$path_and_query" == *\?* ]] && sep="&"
+        curl -s "https://api.themoviedb.org/3${path_and_query}${sep}api_key=${key}" 2>/dev/null
+    fi
+}
+
 # Resolve a TVDB id to a TMDB show id via TMDB's external-id lookup. Echoes the TMDB id, or nothing on failure.
 tmdb_find_by_tvdb() {
     local tvdb_id="$1"
     local resp
-    resp=$(curl -s "https://api.themoviedb.org/3/find/${tvdb_id}?external_source=tvdb_id&api_key=${TMDB_API_KEY}" 2>/dev/null)
+    resp=$(tmdb_api_get "/find/${tvdb_id}?external_source=tvdb_id" "$TMDB_API_KEY")
     echo "$resp" | grep -o '"id":[0-9]*' | head -n1 | grep -o '[0-9]*'
 }
 
@@ -921,7 +945,7 @@ tmdb_find_by_tvdb() {
 tmdb_get_status() {
     local tmdb_id="$1"
     local resp
-    resp=$(curl -s "https://api.themoviedb.org/3/tv/${tmdb_id}?api_key=${TMDB_API_KEY}" 2>/dev/null)
+    resp=$(tmdb_api_get "/tv/${tmdb_id}" "$TMDB_API_KEY")
     echo "$resp" | grep -o '"status":"[^"]*"' | head -n1 | cut -d'"' -f4
 }
 

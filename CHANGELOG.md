@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.3.0] (Latest)
+## [5.3.1] (Latest)
+
+### 🩹 Fixed
+-   **TMDB classification only accepted a classic v3 API key.** A v4 Read Access Token (the long JWT TMDB's own site shows first now) was sent the same way (`?api_key=`) and rejected with `"Invalid API key"`. Now auto-detects the token's shape (a JWT contains two literal dots) and uses an `Authorization: Bearer` header for v4 tokens automatically — both formats work with no user-facing config difference. Verified live against the real TMDB API with an actual v4 token.
+
+---
+
+## [5.3.0]
 
 ### ✨ Added
 -   **Configured Options summary.** Every run now prints what's loaded from `.consld8.conf` right after the version banner — Pushover/mail/TMDB configured status, archive disks + margin, and every per-share disk exclusion currently set. Silently skipped when no config file exists yet. Shown in every mode, before any scanning begins.
