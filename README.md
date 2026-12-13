@@ -73,6 +73,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Configured Options summary (New in v5.3.0):** Every run prints what's currently loaded from `.consld8.conf` — Pushover/mail/TMDB status, archive disks, every disk exclusion — right after the version banner, before any scanning begins.
 * **Dry Run/Test Mode:** Default-enabled safety feature to simulate the entire move process without touching files.
 * **Safe Execution:** Uses `rsync -avh --remove-source-files` to ensure the move completes before the source files are deleted.
+* **Correct ownership on every move (Fixed in v6.0.2):** The destination folder is explicitly set to `nobody:users` right after creation, regardless of which user invoked the script (root over SSH/screen vs. `nobody` via the User Scripts plugin). If a move fails or gets interrupted partway (e.g. the destination ran out of space), any folder rsync was still populating gets the same ownership/permission cleanup instead of being left `root:700` and invisible to Sonarr/Radarr.
 
 ---
 
