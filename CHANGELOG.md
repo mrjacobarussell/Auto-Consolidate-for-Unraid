@@ -4,7 +4,21 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [5.7.1] (Latest)
+## [6.0.0] (Latest)
+
+### ✨ Added
+-   **Archive disks are now per-share**, not one global list — configured together with disk exclusions in `-C`: pick a share, pick its archive disks, pick its excluded disks (a disk in both is treated as excluded, with a warning), then set the archive safety margin if any were picked. `TVSHOWS` and `MOVIES` can each have their own archive disks now.
+-   **`-C` rebuilt as an arrow-key menu** (Up/Down + Enter): choose what to configure (Pushover, Email, TMDB, Per-Share Disks), make the change, land back on the menu, `Exit` or `Ctrl+C` when done — instead of the old fixed sequence of y/n prompts.
+-   Per-share disk selection uses the same arrow-key + Spacebar multi-select widget the folder picker already used, with current settings pre-selected when you reopen a share.
+-   Existing single-global-list configs auto-migrate to the `TVSHOWS` share the first time v6.0.0 loads them — no manual steps needed.
+
+### 🐛 Fixed
+-   **Archive disks all piling onto one disk.** The auto-planner (`-a`) took one free-space snapshot before planning and never updated it, so every off-air folder in a run independently scored against the same stale numbers and "won" the same single emptiest archive disk — confirmed live: a 600+ folder plan put nearly everything on one of six archive disks while the other five sat with terabytes free. Fixed by projecting each planned move's size onto its chosen disk immediately after picking it, so later folders in the same pass see it as less free. Confirmed live afterward: a comparable run spread 64-119 folders across all six archive disks instead of dumping ~500 onto one.
+-   A `read -p "Press Enter..."` in the new `-C` menu loop had no `|| true` guard, so EOF (piped/non-interactive input running out, e.g. during scripted testing) killed the whole script under `set -e` instead of returning to the menu.
+
+---
+
+## [5.7.1]
 
 ### ✨ Added
 -   Scan phases now print a random on-theme quip, Sonarr/Radarr-loading-screen style (`Reticulating fragmented splines...`, `Asking disk9 nicely to make some room...`, etc.) alongside the existing `"Scanning..."`/`"Generating Consolidation Plan..."` lines. Purely cosmetic, no behavior change.

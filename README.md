@@ -15,7 +15,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v5.7.1)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.0)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -65,7 +65,8 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Arrow-key folder picker (New in v4.3.0):** Up/Down + Space + Enter to navigate and toggle, or just start typing a number/range/list like before — both work in the same screen. Runs in a scrolling, flicker-free viewport so a 600-folder share never floods your scrollback, with cached sizes/status for instant redraws.
 * **Fragmentation stats in the picker (New in v5.6.0):** Each folder shows disk count + % fragmented to the right, e.g. `5 disks, 3% frag` — the % is bytes *not* on the biggest-holding disk, so a folder spread across many disks but mostly consolidated onto one reads as low-fragmentation at a glance.
 * **Version banner (New in v4.3.1):** Prints `consld8-auto vX.Y.Z` first, before anything else, in every mode including `-C`.
-* **Off-air classification + archive disks (New in v5.1.0):** Tag disks as "archive" via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
+* **Off-air classification + archive disks (New in v5.1.0, per-share since v6.0.0):** Tag disks as "archive" per share via `-C`, run `-X` to classify folders by real TMDB show status (via their Sonarr-style TVDB tag). Off-air shows route exclusively to that share's archive disks and pack tighter; still-airing shows are excluded from them entirely. Fully opt-in — no behavior change unless configured.
+* **Arrow-key setup wizard (New in v6.0.0):** `-C` is an Up/Down + Enter menu now — pick what to change (notifications, TMDB, per-share disks), make the change, land back on the menu. Archive disks and exclusions are configured together per share, with the same arrow-key + Spacebar multi-select the folder picker uses.
 * **Ask about unmatched shows (New in v5.7.0):** If `-X` can't resolve a tagged show against TMDB, it asks at the end of the run — mark it Active, Off-air, or skip. A manual answer is remembered and never re-asked.
 * **Archive rebalancing (New in v5.4.0, bidirectional since v5.5.0):** An off-air show already sitting on a normal disk gets picked back up and moved onto an archive disk; an active show that ends up on an archive disk (revived after archiving, or just predating the feature) gets freed back off it. Both run proactively on every scan — in practice this only touches the rare folder actually on the wrong side of the boundary. Off-air folders fall back to a normal disk if no archive disk has room, so they're never stuck unconsolidated.
 * **Move-time estimate (New in v5.2.0):** Shows the total data size before executing, then times each folder's move and prints a live "Estimated time remaining" calibrated to the actual observed speed on your disks — no blind upfront guessing.
@@ -96,14 +97,14 @@ This script is written in **Bash** and requires standard Linux tools available o
 2.  **Download the script:**
 
     ```bash
-    wget https://raw.githubusercontent.com/mrjacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v5.sh
+    wget https://raw.githubusercontent.com/mrjacobarussell/Auto-Consolidate-for-Unraid/refs/heads/main/consld8-auto-v6.sh
     # Note: Always check this repo for the latest version number before downloading.
     ```
 
 3.  **Make the script executable:**
 
     ```bash
-    chmod +x consld8-auto-v5.sh
+    chmod +x consld8-auto-v6.sh
     ```
 
 4.  *(Optional but Recommended):* Run it using the **User Scripts** plugin on unRAID for easier management.
@@ -111,7 +112,7 @@ This script is written in **Bash** and requires standard Linux tools available o
 5.  *(Optional)* **One-time notification setup:**
 
     ```bash
-    ./consld8-auto-v5.sh -C
+    ./consld8-auto-v6.sh -C
     ```
 
     Walks you through configuring Pushover and/or email report settings, with a live test send for each. Settings are saved locally next to the script.
@@ -148,10 +149,10 @@ Use this mode for granular control. Navigate with Up/Down + Space + Enter, or ju
 
 ```bash
 # Run in Interactive Mode and Dry Run (Default)
-./consld8-auto-v5.sh -I
+./consld8-auto-v6.sh -I
 
 # Run in Interactive Mode and EXECUTE the move
-./consld8-auto-v5.sh -I -f
+./consld8-auto-v6.sh -I -f
 ```
 
 ### 2. Automatic Mode Example
@@ -160,49 +161,62 @@ Use this mode for scheduled/unattended consolidation of an entire share. A trail
 
 ```bash
 # Dry run plan for the whole share (Default)
-./consld8-auto-v5.sh -a /mnt/user/TVSHOWS
+./consld8-auto-v6.sh -a /mnt/user/TVSHOWS
 
 # Fully automated, non-interactive, EXECUTE the move,
 # and send a Pushover + email report when it's done
-./consld8-auto-v5.sh -a -f -p -m /mnt/user/TVSHOWS
+./consld8-auto-v6.sh -a -f -p -m /mnt/user/TVSHOWS
 
 # Only consolidate shows/movies starting with A through C
-./consld8-auto-v5.sh -a -f -n A-C /mnt/user/TVSHOWS
+./consld8-auto-v6.sh -a -f -n A-C /mnt/user/TVSHOWS
 ```
 
-### 3. Disk Exclusions Example
+### 3. Setup Wizard (`-C`): Disk Exclusions + Archive Disks
 
-Run the setup wizard once per share you want to restrict:
+**New in v6.0.0:** `-C` is an arrow-key menu now (Up/Down + Enter) instead of a fixed sequence of prompts. Pick what to change, make the change, land back on the menu, then `Exit` or `Ctrl+C` when done:
 
-```bash
-./consld8-auto-v5.sh -C
-# Share path: /mnt/user/TVSHOWS
-# Disks to exclude: disk1,disk2
+```
+./consld8-auto-v6.sh -C
+
+  Pushover Notifications        [off]
+  Email Reports                 [off]
+  TMDB Off-air Classification   [off]
+> Per-Share Disks (archive + exclusions)   [TVSHOWS, MOVIES]
+  Exit
 ```
 
-From then on, `disk1` and `disk2` will never be picked as a new destination for `TVSHOWS` folders — existing fragments on them still get merged off onto an allowed disk.
+Picking **Per-Share Disks** walks you through, all with the same arrow-key + Spacebar multi-select the folder picker already uses:
+
+1. Choose which share to configure (one entry per top-level `/mnt/user/` share).
+2. Select archive disks for that share (Spacebar to toggle, Enter to confirm).
+3. Select excluded disks for that share — a disk picked in both steps is treated as excluded (exclusion wins), with a warning.
+4. If you picked any archive disks, set their safety margin in GB.
+
+**Archive disks and exclusions are per-share**, same as unRAID's own per-share Excluded Disks — `TVSHOWS` and `MOVIES` can each have their own archive disks and exclusion list, configured independently by running this flow again and picking a different share. (Configs from before v6.0.0 had one global archive disk list; it auto-migrates to the `TVSHOWS` share on first run so nothing breaks, and from then on `-C` manages it per share.)
+
+Excluded disks for a share are never picked as a new destination for its folders — existing fragments on them still get merged off onto an allowed disk.
 
 ### 4. Off-air Classification + Archive Disks Example
 
 Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {tvdb-81189}`, and a free [TMDB API key or Read Access Token](https://www.themoviedb.org/settings/api) — either the classic v3 key or the newer v4 JWT works, auto-detected.
 
 ```bash
-./consld8-auto-v5.sh -C
-# TMDB API key: <your key>
-# Archive disk(s): disk9
-# Safety margin for archive disks in GB: 10
+./consld8-auto-v6.sh -C
+# TMDB Off-air Classification -> TMDB API key: <your key>
+# Per-Share Disks -> share: TVSHOWS -> archive disks: disk1,disk2,disk3,disk4,disk5,disk6
+# Safety margin for archive disks in GB: 75
 
 # Build/refresh the classification cache (talks to TMDB; run this periodically, e.g. weekly)
-./consld8-auto-v5.sh -X /mnt/user/TVSHOWS
+./consld8-auto-v6.sh -X /mnt/user/TVSHOWS
 
 # Normal runs read the cache only — no network calls, no slowdown
-./consld8-auto-v5.sh -a -f /mnt/user/TVSHOWS
+./consld8-auto-v6.sh -a -f /mnt/user/TVSHOWS
 ```
 
-Ended/canceled shows route exclusively to `disk9` and get packed down to a 10GB safety margin; still-airing shows are excluded from `disk9` entirely so they keep room to grow on the other disks. Leave the archive disk(s) blank in `-C` to disable this feature — behavior is then identical to not having it.
+Ended/canceled shows route exclusively to that share's archive disks and get packed down to the configured safety margin; still-airing shows are excluded from them entirely so they keep room to grow on the other disks. Leave archive disks empty for a share in `-C` to disable this feature for it — behavior is then identical to not having it. Within a run, each planned move is projected onto its destination disk immediately, so a batch of off-air folders spreads across *all* archive disks for the share instead of piling onto whichever one looked emptiest at scan start.
 
-Any off-air show already sitting on a normal disk gets picked up and moved onto the archive disk too, not just newly-placed ones. The reverse also happens automatically: if an active show ends up sitting on `disk9` (revived after being archived, or it was just there before you set up the feature), the next scan frees it back onto a normal disk — this runs on every scan, not only when space gets tight, but in practice only ever touches the rare folder that's actually misplaced, not your whole active library.
+Any off-air show already sitting on a normal disk gets picked up and moved onto an archive disk too, not just newly-placed ones. The reverse also happens automatically: if an active show ends up sitting on an archive disk (revived after being archived, or it was just there before you set up the feature), the next scan frees it back onto a normal disk — this runs on every scan, not only when space gets tight, but in practice only ever touches the rare folder that's actually misplaced, not your whole active library.
 
-If an off-air show needs to move but `disk9` has no room, it falls back to a normal disk instead of being skipped — archive disks are a preference, not a hard requirement.
+If an off-air show needs to move but no archive disk has room, it falls back to a normal disk instead of being skipped — archive disks are a preference, not a hard requirement.
 
-For extra protection against new/active episodes ever landing on `disk9` in the first place (before this script even gets a chance to notice), you can additionally set unRAID's own **Shares → (your share) → Excluded Disks** to exclude it — this script's archive routing still reaches `disk9` directly (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting. With the rebalancing above, this is now a belt-and-suspenders option rather than a requirement.
+For extra protection against new/active episodes ever landing on an archive disk in the first place (before this script even gets a chance to notice), you can additionally set unRAID's own **Shares → (your share) → Excluded Disks** to exclude it — this script's archive routing still reaches it directly (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting. With the rebalancing above, this is now a belt-and-suspenders option rather than a requirement.
