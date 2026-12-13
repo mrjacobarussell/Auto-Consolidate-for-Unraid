@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.0] (Latest)
+## [6.0.1] (Latest)
+
+### 🐛 Fixed
+-   **A real force run filled an archive disk to 0 bytes free despite the safety margin**, in both Interactive and Auto mode. The plan is built from one free-space snapshot taken before any moves run; on a long run, real usage can drift before a given move's turn comes up (another share's own run, new downloads landing on the same disk, anything else writing there during the window) and the stale plan never re-checks. Added a live re-check right before each individual move executes — if the margin's gone by then, that one move is skipped with a clear message instead of running anyway. Confirmed live: a disk already at 0 free is now correctly excluded as a planning candidate entirely.
+
+---
+
+## [6.0.0]
 
 ### ✨ Added
 -   **Archive disks are now per-share**, not one global list — configured together with disk exclusions in `-C`: pick a share, pick its archive disks, pick its excluded disks (a disk in both is treated as excluded, with a warning), then set the archive safety margin if any were picked. `TVSHOWS` and `MOVIES` can each have their own archive disks now.

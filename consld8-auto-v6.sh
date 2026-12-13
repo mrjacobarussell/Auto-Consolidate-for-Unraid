@@ -1,9 +1,22 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.0)
-VERSION="6.0.0"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.1)
+VERSION="6.0.1"
 # --- Version Notes ---
+# v6.0.1: FIX - A real force run filled an archive disk to 0 bytes free despite
+#         the safety margin, in both Interactive and Auto mode. The plan is
+#         built from one free-space snapshot taken before any moves run; for a
+#         long run (many large folders), real usage can drift before a given
+#         move's turn comes up - another share's own run, new downloads
+#         landing there, anything else writing to the same disk during the
+#         window - and the stale plan never re-checks. Added
+#         verify_move_still_safe(): right before each individual move
+#         executes, live free space is checked again against the same margin
+#         rule planning used; if it's gone, that one move is skipped with a
+#         clear message instead of running anyway. Confirmed live: a disk at
+#         0 free is now correctly excluded as a planning candidate entirely.
+#
 # v6.0.0: FEATURE - Archive Disks are now per-share instead of one global list,
 #         matching how disk exclusions already worked (configured together in
 #         -C: pick a share, then archive disks, then excluded disks, with
@@ -1512,6 +1525,35 @@ display_folder_fragmentation_info() {
     echo ""
 }
 
+# Re-verify a planned move is still safe right before it actually runs. Plans are built
+# from a single free-space snapshot taken at the start of a (possibly long) run; by the
+# time a given folder's turn comes up, a concurrent writer - another share's consolidation
+# run, Sonarr/Radarr grabbing new episodes, anything else landing on the same disk - can
+# have already eaten the margin the plan was counting on. Checks real, live free space
+# (not the stale snapshot) against the same margin rule planning used.
+# Returns 0 if still safe to proceed, 1 if the disk no longer has room.
+verify_move_still_safe() {
+    local disk_name="$1" share_component="$2" planned_size_kb="$3"
+    local current_on_dest_kb=0
+    if [ -d "/mnt/$disk_name/$share_component" ]; then
+        current_on_dest_kb=$(du -s "/mnt/$disk_name/$share_component" 2>/dev/null | cut -f 1)
+    fi
+    local required_kb=$((planned_size_kb - ${current_on_dest_kb:-0}))
+    if [ "$required_kb" -lt 0 ]; then required_kb=0; fi
+
+    local live_free_kb
+    live_free_kb=$(df -P "/mnt/$disk_name" 2>/dev/null | tail -1 | awk '{ print $4 }')
+    live_free_kb="${live_free_kb:-0}"
+
+    local margin_kb="$ACTIVE_MIN_FREE_KB"
+    if is_archive_disk "$disk_name" "$BASE_SHARE"; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+
+    if [ "$((live_free_kb - required_kb))" -lt "$margin_kb" ]; then
+        return 1
+    fi
+    return 0
+}
+
 # Function to safely execute rsync move
 execute_move() {
     local src_dir_name="$1"
@@ -2265,6 +2307,12 @@ interactive_consolidation() {
         local DESTDISK="${plan_item#*|}"
         local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
 
+        if [ "$dry_run" = false ] && ! verify_move_still_safe "$DESTDISK" "$SRCDIR" "$item_size_kb"; then
+            printf "%b\n" "${RED}  [SKIP]: '${SRCDIR}' -> ${DESTDISK} no longer has the safety margin - disk usage changed since planning. Skipping this move.${RESET}"
+            CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+            continue
+        fi
+
         printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
         printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' -> '${DESTDISK}'${RESET}"
         printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
@@ -2589,6 +2637,12 @@ auto_plan_and_execute() {
         local SRCDIR="${plan_item%|*}"
         local DESTDISK="${plan_item#*|}"
         local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
+
+        if [ "$dry_run" = false ] && ! verify_move_still_safe "$DESTDISK" "$SRCDIR" "$item_size_kb"; then
+            printf "%b\n" "${RED}  [SKIP]: '${SRCDIR}' -> ${DESTDISK} no longer has the safety margin - disk usage changed since planning. Skipping this move.${RESET}"
+            CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+            continue
+        fi
 
         printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
         printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' to '${DESTDISK}'${RESET}"
