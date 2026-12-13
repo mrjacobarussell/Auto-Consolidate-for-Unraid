@@ -4,7 +4,16 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.1] (Latest)
+## [6.0.2] (Latest)
+
+### 🐛 Fixed
+Two related ownership bugs found live on the same real folder:
+-   **New destination folders could end up owned by `root` instead of `nobody:users`.** `execute_move()` ran `mkdir -p` to create the top-level destination folder before rsync, but never set its ownership — rsync preserves ownership on everything it *transfers*, but a trailing slash on both source and destination makes it treat an already-existing top-level dest folder as out of scope for its own metadata. So that one folder ended up owned by whoever happened to invoke the script (root over SSH/screen, `nobody` via the User Scripts plugin) instead of matching the rest of the share. Now explicitly `chown nobody:users` / `chmod 777` right after creating it, every time.
+-   **An interrupted or failed rsync (confirmed live: ran out of disk space mid-transfer) left empty season folders behind owned by `root:root`, mode `700`.** rsync creates directories restrictively while it's still populating them and only relaxes them to match the source once that directory's own transfer finishes — an interrupted one gets stuck mid-state, invisible/inaccessible to Sonarr/Radarr running as a different user. Both the interrupted-signal and generic-failure paths in `execute_move()` now run a recursive ownership/permission cleanup over the destination folder before giving up.
+
+---
+
+## [6.0.1]
 
 ### 🐛 Fixed
 -   **A real force run filled an archive disk to 0 bytes free despite the safety margin**, in both Interactive and Auto mode. The plan is built from one free-space snapshot taken before any moves run; on a long run, real usage can drift before a given move's turn comes up (another share's own run, new downloads landing on the same disk, anything else writing there during the window) and the stale plan never re-checks. Added a live re-check right before each individual move executes — if the margin's gone by then, that one move is skipped with a clear message instead of running anyway. Confirmed live: a disk already at 0 free is now correctly excluded as a planning candidate entirely.

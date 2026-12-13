@@ -1,9 +1,29 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.1)
-VERSION="6.0.1"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.2)
+VERSION="6.0.2"
 # --- Version Notes ---
+# v6.0.2: FIX - Two related ownership bugs found live on the same real folder.
+#         (1) execute_move() created the new top-level destination folder with
+#         `mkdir -p` before rsync ran, but never set its ownership. rsync -a
+#         preserves ownership on everything it transfers, but a trailing
+#         slash on both source and destination makes rsync treat the
+#         top-level dest folder as already-existing and never touch its own
+#         metadata - so that one folder ended up owned by whoever happened to
+#         invoke the script (root over SSH/screen, nobody via User Scripts
+#         plugin). Now explicitly chown nobody:users / chmod 777 right after
+#         mkdir, every time.
+#         (2) An interrupted/failed rsync (confirmed live: ran out of disk
+#         space mid-transfer) left empty season folders behind owned by
+#         root:root, mode 700 - rsync creates directories restrictively while
+#         still populating them and only relaxes them to match the source
+#         once that directory's own transfer finishes, so an interrupted one
+#         gets stuck mid-state, invisible/inaccessible to Sonarr/Radarr
+#         running as a different user. Both the interrupted-signal and
+#         generic-failure branches now run a recursive chown/chmod cleanup
+#         over the destination folder before giving up.
+#
 # v6.0.1: FIX - A real force run filled an archive disk to 0 bytes free despite
 #         the safety margin, in both Interactive and Auto mode. The plan is
 #         built from one free-space snapshot taken before any moves run; for a
@@ -1572,6 +1592,14 @@ execute_move() {
     fi
 
     mkdir -p "$dest_path"
+    # mkdir -p creates this top-level folder owned by whoever is running the script
+    # (root over SSH/screen, nobody via the User Scripts plugin, etc). rsync below
+    # preserves ownership on everything it transfers, but a trailing slash on both
+    # sides means it treats dest_path itself as already-existing and never touches
+    # its ownership - so without this, the top folder's owner depends on how the
+    # script happened to be invoked instead of matching the rest of the share.
+    chown nobody:users "$dest_path" 2>/dev/null || true
+    chmod 777 "$dest_path" 2>/dev/null || true
 
     for d in "${disk_paths[@]}"; do
         local source_path="$d/$src_dir_name"
@@ -1588,9 +1616,21 @@ execute_move() {
             elif [ "$rsync_exit" -eq 20 ]; then
                 printf "%b\n" "${RED}   INTERRUPTED: rsync for '$source_path' received a termination signal (Ctrl+C, or something externally sent SIGINT/SIGTERM/SIGHUP).${RESET}" >&2
                 printf "%b\n" "${YELLOW}   Files already fully copied in this transfer were removed from the source as designed; the file in progress at the moment of interruption was NOT removed from the source. Safe to re-run — rsync will skip anything already copied.${RESET}" >&2
+                # rsync creates directories restrictively (root-owned, mode 700) while
+                # it's still populating them, and only relaxes them to match the source
+                # once that directory's transfer finishes - an interrupted directory is
+                # left stuck in that intermediate state otherwise. Confirmed live: an
+                # out-of-space rsync left empty root:root/700 season folders behind.
+                chown -R nobody:users "$dest_path" 2>/dev/null || true
+                chmod -R ugo+rwX "$dest_path" 2>/dev/null || true
                 exit 130
             else
                 printf "%b\n" "${RED}   WARNING: Rsync failed from '$source_path' (exit $rsync_exit). Skipping cleanup.${RESET}" >&2
+                # Same fix-up as the interrupted case above - a failure (e.g. the
+                # destination running out of space mid-transfer) leaves the same kind
+                # of restrictively-owned partial directories behind.
+                chown -R nobody:users "$dest_path" 2>/dev/null || true
+                chmod -R ugo+rwX "$dest_path" 2>/dev/null || true
             fi
         fi
     done
