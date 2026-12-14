@@ -1,9 +1,28 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.3)
-VERSION="6.0.3"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.4)
+VERSION="6.0.4"
 # --- Version Notes ---
+# v6.0.4: FEATURE - New -D <source>:<target1,target2,...> flag: Disk Migration
+#         mode. Moves a share's folders off one named disk onto one or more
+#         named target disks, round-robin (folder 1 -> first target, folder 2
+#         -> next, etc), fully consolidating each folder as it moves via the
+#         same execute_move() every other mode uses. Built for manually
+#         draining/rebalancing a disk - e.g. clearing one before removing it,
+#         or spreading a pile of shows that landed on one disk back out.
+#         Archive-disk preference is intentionally skipped here (the named
+#         target always wins, since the user chose it explicitly), but the
+#         safety margin and any configured per-share disk exclusions are
+#         still enforced - a target without room, or excluded for the share,
+#         is skipped in favor of the next one in rotation. Verified live:
+#         real folders found on a real source disk, an excluded target
+#         correctly skipped every round, and genuine round-robin alternation
+#         confirmed across two valid targets.
+#         Also factored the near-identical confirm+execute+notify block that
+#         Interactive and Auto mode each had their own copy of into one
+#         shared confirm_and_execute_plan(), used by all three modes now.
+#
 # v6.0.3: FEATURE - Round-robin tie-break on destination disk picks. Disk
 #         selection always preferred whichever qualifying disk had the most
 #         free space as its final tie-break, which tends to pick the exact
@@ -397,10 +416,12 @@ get_disk_paths() {
 usage(){
 cat << EOF
 consld8-auto v$VERSION
-usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-n <spec>|-p|-m|-C|-X] [base_share_path]
-This script has two modes:
+usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-n <spec>|-p|-m|-C|-X|-D <src>:<tgt1,tgt2,...>] [base_share_path]
+This script has three modes:
 1. Interactive Mode (Requires -I flag): Toggle-select folders; auto-picks best destination disk per folder.
 2. Automatic Mode (Requires -a flag): Scans all folders and generates an optimized move plan.
+3. Disk Migration (Requires -D flag): Move one share's folders off a specific disk onto one or
+   more target disks, round-robin, fully consolidating each folder as it moves.
 options:
   -h      Display this usage information.
   -t      Perform a test run (Dry Run). No files will be moved.
@@ -420,6 +441,13 @@ options:
             disk exclusions, and/or TMDB off-air classification + archive disks, then exit.
   -X        Refresh the off-air classification cache for the base share, then exit.
             Requires TMDB classification to be configured first via -C.
+  -D <src>:<tgt1,tgt2,...>
+            Disk Migration mode: move the base share's folders that are on disk <src>
+            onto the given target disk(s), round-robin (folder 1 -> first target,
+            folder 2 -> next target, etc.), fully consolidating each folder as it
+            moves. Still respects the safety margin and any configured disk
+            exclusions - a target without room, or excluded for this share, is
+            skipped in favor of the next one in the list.
 EOF
 }
 # Set shell options
@@ -448,9 +476,12 @@ run_setup_wizard=false
 run_tmdb_refresh=false
 LETTER_FILTER_SPEC=""
 letter_filter_set_by_arg=false
+drain_mode=false
+DRAIN_SOURCE_DISK=""
+DRAIN_TARGET_DISKS=()
 # -------------------
 # --- Argument Parsing ---
-while getopts "htfvaIL:s:n:pmCX" opt; do
+while getopts "htfvaIL:s:n:pmCXD:" opt; do
   case "$opt" in
     h)
       usage
@@ -506,6 +537,35 @@ while getopts "htfvaIL:s:n:pmCX" opt; do
       ;;
     X)
       run_tmdb_refresh=true
+      ;;
+    D)
+      drain_mode=true
+      mode_set_by_arg=true
+      if [[ "$OPTARG" != *:* ]]; then
+          printf "%b\n" "${RED}Error: -D requires '<source_disk>:<target1,target2,...>', e.g. -D disk5:disk1,disk2. Exiting.${RESET}" >&2
+          exit 1
+      fi
+      DRAIN_SOURCE_DISK="${OPTARG%%:*}"
+      IFS=',' read -r -a DRAIN_TARGET_DISKS <<< "${OPTARG#*:}"
+      if [ -z "$DRAIN_SOURCE_DISK" ] || [ ${#DRAIN_TARGET_DISKS[@]} -eq 0 ]; then
+          printf "%b\n" "${RED}Error: -D requires both a source disk and at least one target disk. Exiting.${RESET}" >&2
+          exit 1
+      fi
+      if [ ! -d "/mnt/$DRAIN_SOURCE_DISK" ]; then
+          printf "%b\n" "${RED}Error: source disk '$DRAIN_SOURCE_DISK' not found under /mnt/. Exiting.${RESET}" >&2
+          exit 1
+      fi
+      drain_target_check=""
+      for drain_target_check in "${DRAIN_TARGET_DISKS[@]}"; do
+          if [ ! -d "/mnt/$drain_target_check" ]; then
+              printf "%b\n" "${RED}Error: target disk '$drain_target_check' not found under /mnt/. Exiting.${RESET}" >&2
+              exit 1
+          fi
+          if [ "$drain_target_check" = "$DRAIN_SOURCE_DISK" ]; then
+              printf "%b\n" "${RED}Error: '$drain_target_check' can't be both the source and a target. Exiting.${RESET}" >&2
+              exit 1
+          fi
+      done
       ;;
     *)
       printf "%b\n" "${YELLOW}Unknown option (ignored): -$OPTARG${RESET}" >&2
@@ -1902,6 +1962,97 @@ find_best_disk_for_folder() {
     return 0
 }
 
+# Shared execution step for every mode, once PLAN_ARRAY/PLAN_SIZES_KB are built.
+# Caller is responsible for the empty-plan check and the dry-run message/return before
+# calling this (wording differs slightly per mode) - this starts at the optional confirm.
+# confirm_prompt: if non-empty, ask this Y/N question before executing (empty string
+# skips confirmation entirely, used by Auto mode's unattended cron path).
+# pre_disk_free_varname: name of an already-populated free-space assoc array to use as
+# the "before" snapshot in the Pushover/email report (e.g. "DISK_FREE", "IC_DISK_FREE").
+confirm_and_execute_plan() {
+    local mode_label="$1" confirm_prompt="$2" pre_disk_free_varname="$3"
+
+    if [ -n "$confirm_prompt" ]; then
+        printf "%b\n" "${RED}This will MOVE files for ${#PLAN_ARRAY[@]} folder(s). THIS CANNOT BE UNDONE.${RESET}"
+        printf "%b\n" "${CYAN}--------------------${RESET}"
+        local CONFIRM
+        while true; do
+            read -r -p "$confirm_prompt" CONFIRM
+            case "$CONFIRM" in
+                ""|[Yy]|[Yy][Ee][Ss])
+                    break
+                    ;;
+                [Nn]|[Nn][Oo])
+                    printf "%b\n" "${YELLOW}Cancelled by user.${RESET}"
+                    return 1
+                    ;;
+                *)
+                    printf "%b\n" "${RED}Invalid input. Please answer 'yes' or 'no'.${RESET}"
+                    ;;
+            esac
+        done
+    fi
+
+    local TOTAL_MOVES=${#PLAN_ARRAY[@]}
+    local CURRENT_MOVE_INDEX=1
+
+    local PLAN_TOTAL_KB=0
+    local plan_size_item
+    for plan_size_item in "${PLAN_SIZES_KB[@]}"; do PLAN_TOTAL_KB=$((PLAN_TOTAL_KB + plan_size_item)); done
+    local MOVE_BYTES_DONE_KB=0
+    local MOVE_SECONDS_DONE=0
+    local plan_total_fmt
+    plan_total_fmt=$(numfmt --to=iec --from-unit=1K "$PLAN_TOTAL_KB")
+
+    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET} (${BLUE}${plan_total_fmt}${RESET} total)"
+
+    for plan_item in "${PLAN_ARRAY[@]}"; do
+        local SRCDIR="${plan_item%|*}"
+        local DESTDISK="${plan_item#*|}"
+        local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
+
+        if [ "$dry_run" = false ] && ! verify_move_still_safe "$DESTDISK" "$SRCDIR" "$item_size_kb"; then
+            printf "%b\n" "${RED}  [SKIP]: '${SRCDIR}' -> ${DESTDISK} no longer has the safety margin - disk usage changed since planning. Skipping this move.${RESET}"
+            CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+            continue
+        fi
+
+        printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' -> '${DESTDISK}'${RESET}"
+        printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+        local move_start=$SECONDS
+        execute_move "$SRCDIR" "$DESTDISK"
+        local move_elapsed=$((SECONDS - move_start))
+        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET} (${BLUE}$(format_duration "$move_elapsed")${RESET})"
+
+        MOVE_BYTES_DONE_KB=$((MOVE_BYTES_DONE_KB + item_size_kb))
+        MOVE_SECONDS_DONE=$((MOVE_SECONDS_DONE + move_elapsed))
+
+        if [ "$dry_run" = false ] && [ "$MOVE_SECONDS_DONE" -gt 0 ] && [ "$CURRENT_MOVE_INDEX" -lt "$TOTAL_MOVES" ]; then
+            local throughput_kb_s=$((MOVE_BYTES_DONE_KB / MOVE_SECONDS_DONE))
+            if [ "$throughput_kb_s" -gt 0 ]; then
+                local remaining_kb=$((PLAN_TOTAL_KB - MOVE_BYTES_DONE_KB))
+                local eta_seconds=$((remaining_kb / throughput_kb_s))
+                local rate_fmt eta_fmt
+                rate_fmt=$(numfmt --to=iec --from-unit=1K "$throughput_kb_s")
+                eta_fmt=$(format_duration "$eta_seconds")
+                printf "%b\n" "${CYAN}  Observed rate: ${BLUE}${rate_fmt}/s${RESET}${CYAN}. Estimated time remaining: ${BLUE}${eta_fmt}${RESET}${CYAN} ($((TOTAL_MOVES - CURRENT_MOVE_INDEX)) folder(s) left).${RESET}"
+            fi
+        fi
+
+        CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+    done
+
+    printf "%b\n" "${GREEN}ALL MOVES COMPLETE.${RESET}"
+
+    if [ "$dry_run" = false ] && { [ "$send_pushover" = true ] || [ "$send_mail" = true ]; }; then
+        declare -A POST_DISK_FREE
+        snapshot_disk_free POST_DISK_FREE
+        build_move_report "$pre_disk_free_varname" POST_DISK_FREE PLAN_ARRAY "$mode_label"
+        send_run_notifications "consld8-auto: ${mode_label} run complete"
+    fi
+}
+
 # --- Interactive Mode Logic ---
 interactive_consolidation() {
     printf "%b\n" "${CYAN}------------------------------------------------${RESET}"
@@ -2363,85 +2514,7 @@ interactive_consolidation() {
         return 0
     fi
 
-    # Confirm before executing
-    printf "%b\n" "${RED}This will MOVE files for ${#PLAN_ARRAY[@]} folder(s). THIS CANNOT BE UNDONE.${RESET}"
-    printf "%b\n" "${CYAN}--------------------${RESET}"
-
-    while true; do
-        read -r -p "Proceed with consolidation? (Y/n) [Enter = Yes]: " CONFIRM
-        case "$CONFIRM" in
-            ""|[Yy]|[Yy][Ee][Ss])
-                break
-                ;;
-            [Nn]|[Nn][Oo])
-                printf "%b\n" "${YELLOW}Consolidation cancelled by user.${RESET}"
-                return 1
-                ;;
-            *)
-                printf "%b\n" "${RED}Invalid input. Please answer 'yes' or 'no'.${RESET}"
-                ;;
-        esac
-    done
-
-    # Execute plan
-    local TOTAL_MOVES=${#PLAN_ARRAY[@]}
-    local CURRENT_MOVE_INDEX=1
-
-    local PLAN_TOTAL_KB=0
-    local plan_size_item
-    for plan_size_item in "${PLAN_SIZES_KB[@]}"; do PLAN_TOTAL_KB=$((PLAN_TOTAL_KB + plan_size_item)); done
-    local MOVE_BYTES_DONE_KB=0
-    local MOVE_SECONDS_DONE=0
-    local plan_total_fmt
-    plan_total_fmt=$(numfmt --to=iec --from-unit=1K "$PLAN_TOTAL_KB")
-
-    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET} (${BLUE}${plan_total_fmt}${RESET} total)"
-
-    for plan_item in "${PLAN_ARRAY[@]}"; do
-        local SRCDIR="${plan_item%|*}"
-        local DESTDISK="${plan_item#*|}"
-        local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
-
-        if [ "$dry_run" = false ] && ! verify_move_still_safe "$DESTDISK" "$SRCDIR" "$item_size_kb"; then
-            printf "%b\n" "${RED}  [SKIP]: '${SRCDIR}' -> ${DESTDISK} no longer has the safety margin - disk usage changed since planning. Skipping this move.${RESET}"
-            CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
-            continue
-        fi
-
-        printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
-        printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' -> '${DESTDISK}'${RESET}"
-        printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
-        local move_start=$SECONDS
-        execute_move "$SRCDIR" "$DESTDISK"
-        local move_elapsed=$((SECONDS - move_start))
-        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET} (${BLUE}$(format_duration "$move_elapsed")${RESET})"
-
-        MOVE_BYTES_DONE_KB=$((MOVE_BYTES_DONE_KB + item_size_kb))
-        MOVE_SECONDS_DONE=$((MOVE_SECONDS_DONE + move_elapsed))
-
-        if [ "$dry_run" = false ] && [ "$MOVE_SECONDS_DONE" -gt 0 ] && [ "$CURRENT_MOVE_INDEX" -lt "$TOTAL_MOVES" ]; then
-            local throughput_kb_s=$((MOVE_BYTES_DONE_KB / MOVE_SECONDS_DONE))
-            if [ "$throughput_kb_s" -gt 0 ]; then
-                local remaining_kb=$((PLAN_TOTAL_KB - MOVE_BYTES_DONE_KB))
-                local eta_seconds=$((remaining_kb / throughput_kb_s))
-                local rate_fmt eta_fmt
-                rate_fmt=$(numfmt --to=iec --from-unit=1K "$throughput_kb_s")
-                eta_fmt=$(format_duration "$eta_seconds")
-                printf "%b\n" "${CYAN}  Observed rate: ${BLUE}${rate_fmt}/s${RESET}${CYAN}. Estimated time remaining: ${BLUE}${eta_fmt}${RESET}${CYAN} ($((TOTAL_MOVES - CURRENT_MOVE_INDEX)) folder(s) left).${RESET}"
-            fi
-        fi
-
-        CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
-    done
-
-    printf "%b\n" "${GREEN}ALL MOVES COMPLETE.${RESET}"
-
-    if [ "$dry_run" = false ] && { [ "$send_pushover" = true ] || [ "$send_mail" = true ]; }; then
-        declare -A POST_DISK_FREE
-        snapshot_disk_free POST_DISK_FREE
-        build_move_report IC_DISK_FREE POST_DISK_FREE PLAN_ARRAY "Interactive Mode"
-        send_run_notifications "consld8-auto: Interactive run complete"
-    fi
+    confirm_and_execute_plan "Interactive Mode" "Proceed with consolidation? (Y/n) [Enter = Yes]: " IC_DISK_FREE
 }
 
 # --- Core Logic for Automated Planning ---
@@ -2713,67 +2786,141 @@ auto_plan_and_execute() {
     fi
 
     printf "%b\n" "${CYAN}Executing Plan...${RESET}"
+    confirm_and_execute_plan "Automatic Mode" "" DISK_FREE
+}
 
-    local TOTAL_MOVES=${#PLAN_ARRAY[@]}
-    local CURRENT_MOVE_INDEX=1
+# --- Disk Migration Mode (-D): move one share's folders off a specific disk onto one
+# or more target disks, round-robin. Each folder still gets fully consolidated (any
+# fragments elsewhere get merged into the chosen target too) via the normal
+# execute_move(). Archive-disk preference is intentionally NOT applied here - the user
+# named the target(s) explicitly, so that choice always wins. Safety margin and
+# per-share disk exclusions are still enforced: a target without room, or excluded for
+# this share, is skipped in favor of the next one in rotation.
+run_drain_mode() {
+    local share_rel="${BASE_SHARE#/mnt/user/}"
+    local src_path="/mnt/$DRAIN_SOURCE_DISK"
 
-    local PLAN_TOTAL_KB=0
-    local plan_size_item
-    for plan_size_item in "${PLAN_SIZES_KB[@]}"; do PLAN_TOTAL_KB=$((PLAN_TOTAL_KB + plan_size_item)); done
-    local MOVE_BYTES_DONE_KB=0
-    local MOVE_SECONDS_DONE=0
-    local plan_total_fmt
-    plan_total_fmt=$(numfmt --to=iec --from-unit=1K "$PLAN_TOTAL_KB")
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    printf "%b\n" "${CYAN}     Disk Migration: moving '${BASE_SHARE}' off ${DRAIN_SOURCE_DISK}${RESET}"
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    printf "%b\n" "Targets (round-robin): ${BLUE}${DRAIN_TARGET_DISKS[*]}${RESET}"
 
-    printf "%b\n" "${CYAN}Total Folders to Move: ${BLUE}$TOTAL_MOVES${RESET} (${BLUE}${plan_total_fmt}${RESET} total)"
+    check_unraid_share_config "$BASE_SHARE"
 
-    for plan_item in "${PLAN_ARRAY[@]}"; do
-        # Split on | so spaces in SRCDIR are preserved correctly
-        local SRCDIR="${plan_item%|*}"
-        local DESTDISK="${plan_item#*|}"
-        local item_size_kb="${PLAN_SIZES_KB[$((CURRENT_MOVE_INDEX-1))]:-0}"
+    if [ "$share_set_by_arg" = false ] && [ "$safety_set_by_arg" = false ]; then
+        prompt_for_min_free_space
+    else
+        if [ "$safety_set_by_arg" = true ]; then
+            printf "%b\n" "${YELLOW}Using safety margin set by -s: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        else
+            printf "%b\n" "${YELLOW}Using default safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        fi
+    fi
+    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
+    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
 
-        if [ "$dry_run" = false ] && ! verify_move_still_safe "$DESTDISK" "$SRCDIR" "$item_size_kb"; then
-            printf "%b\n" "${RED}  [SKIP]: '${SRCDIR}' -> ${DESTDISK} no longer has the safety margin - disk usage changed since planning. Skipping this move.${RESET}"
-            CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+    if [ "$letter_filter_set_by_arg" = true ]; then
+        parse_letter_filter "$LETTER_FILTER_SPEC"
+    elif [ "$share_set_by_arg" = false ]; then
+        prompt_for_letter_filter
+    else
+        parse_letter_filter ""
+    fi
+
+    local disk_paths=()
+    get_disk_paths disk_paths
+    init_disk_state
+
+    echo ""
+    printf "%b\n" "Scanning ${BLUE}$DRAIN_SOURCE_DISK${RESET} for ${BLUE}$BASE_SHARE${RESET} folders..."
+    print_scan_quip
+
+    local all_folders=()
+    while IFS= read -r -d '' folder_name; do
+        all_folders+=("$folder_name")
+    done < <(find "$BASE_SHARE" -mindepth 1 -maxdepth 1 -type d \
+        -not -name '.trash' \
+        -not -name '.recycle' \
+        -not -name '.Recycle' \
+        -printf '%P\0' | sort -z)
+
+    PLAN_ARRAY=()
+    PLAN_SIZES_KB=()
+    local drain_rr_idx=0
+    local n_targets=${#DRAIN_TARGET_DISKS[@]}
+
+    for folder_name in "${all_folders[@]}"; do
+        if ! folder_matches_letter_filter "$folder_name"; then continue; fi
+
+        local share_component="${share_rel}/${folder_name}"
+        if [ ! -d "$src_path/$share_component" ]; then continue; fi
+        if [ -z "$(find "$src_path/$share_component" -mindepth 1 -type f 2>/dev/null | head -n1)" ]; then continue; fi
+
+        local total_size=0 d_path
+        for d_path in "${disk_paths[@]}"; do
+            if [ -d "$d_path/$share_component" ]; then
+                local frag_size
+                frag_size=$(du -s "$d_path/$share_component" 2>/dev/null | cut -f 1)
+                total_size=$((total_size + ${frag_size:-0}))
+            fi
+        done
+        if [ "$total_size" -eq 0 ]; then continue; fi
+
+        local chosen="" tries=0 candidate
+        while [ "$tries" -lt "$n_targets" ]; do
+            candidate="${DRAIN_TARGET_DISKS[$(( drain_rr_idx % n_targets ))]}"
+            drain_rr_idx=$((drain_rr_idx + 1))
+            tries=$((tries + 1))
+
+            if is_disk_excluded_for_share "$candidate" "$BASE_SHARE"; then
+                printf "%b\n" "  ${YELLOW}[SKIP TARGET]: ${candidate} is excluded for ${BASE_SHARE} - trying next target.${RESET}"
+                continue
+            fi
+
+            local cand_current_kb=0
+            if [ -d "/mnt/$candidate/$share_component" ]; then
+                cand_current_kb=$(du -s "/mnt/$candidate/$share_component" 2>/dev/null | cut -f 1)
+            fi
+            local required_kb=$((total_size - ${cand_current_kb:-0}))
+            if [ "$required_kb" -lt 0 ]; then required_kb=0; fi
+
+            local margin_kb="$ACTIVE_MIN_FREE_KB"
+            if is_archive_disk "$candidate" "$BASE_SHARE"; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+
+            local cand_free="${DISK_FREE[$candidate]:-0}"
+            if [ "$((cand_free - required_kb))" -lt "$margin_kb" ]; then
+                printf "%b\n" "  ${YELLOW}[SKIP TARGET]: ${candidate} doesn't have room for '${folder_name}' - trying next target.${RESET}"
+                continue
+            fi
+
+            chosen="$candidate"
+            DISK_FREE["$chosen"]=$(( ${DISK_FREE["$chosen"]:-0} - required_kb ))
+            break
+        done
+
+        if [ -z "$chosen" ]; then
+            printf "%b\n" "${RED}  [SKIP]: '${share_component}' - none of the target disk(s) have room. Skipping.${RESET}"
             continue
         fi
 
-        printf "\n%b\n" "${CYAN}--------------------------------------------------------${RESET}"
-        printf "%b\n" "${CYAN}[PROGRESS: ${CURRENT_MOVE_INDEX}/${TOTAL_MOVES}] Moving '${SRCDIR}' to '${DESTDISK}'${RESET}"
-        printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
-        local move_start=$SECONDS
-        execute_move "$SRCDIR" "$DESTDISK"
-        local move_elapsed=$((SECONDS - move_start))
-
-        printf "%b\n" "${GREEN}Move complete for '$SRCDIR'.${RESET} (${BLUE}$(format_duration "$move_elapsed")${RESET})"
-
-        MOVE_BYTES_DONE_KB=$((MOVE_BYTES_DONE_KB + item_size_kb))
-        MOVE_SECONDS_DONE=$((MOVE_SECONDS_DONE + move_elapsed))
-
-        if [ "$dry_run" = false ] && [ "$MOVE_SECONDS_DONE" -gt 0 ] && [ "$CURRENT_MOVE_INDEX" -lt "$TOTAL_MOVES" ]; then
-            local throughput_kb_s=$((MOVE_BYTES_DONE_KB / MOVE_SECONDS_DONE))
-            if [ "$throughput_kb_s" -gt 0 ]; then
-                local remaining_kb=$((PLAN_TOTAL_KB - MOVE_BYTES_DONE_KB))
-                local eta_seconds=$((remaining_kb / throughput_kb_s))
-                local rate_fmt eta_fmt
-                rate_fmt=$(numfmt --to=iec --from-unit=1K "$throughput_kb_s")
-                eta_fmt=$(format_duration "$eta_seconds")
-                printf "%b\n" "${CYAN}  Observed rate: ${BLUE}${rate_fmt}/s${RESET}${CYAN}. Estimated time remaining: ${BLUE}${eta_fmt}${RESET}${CYAN} ($((TOTAL_MOVES - CURRENT_MOVE_INDEX)) folder(s) left).${RESET}"
-            fi
-        fi
-
-        CURRENT_MOVE_INDEX=$((CURRENT_MOVE_INDEX + 1))
+        PLAN_ARRAY+=("$share_component|$chosen")
+        PLAN_SIZES_KB+=("$total_size")
+        printf "%b\n" "  ${GREEN}[PLAN]: '${share_component}' -> ${BLUE}${chosen}${RESET} ($(numfmt --to=iec --from-unit=1K $total_size))"
     done
 
-    printf "%b\n" "${GREEN}ALL MOVES COMPLETE.${RESET}"
-
-    if [ "$dry_run" = false ] && { [ "$send_pushover" = true ] || [ "$send_mail" = true ]; }; then
-        declare -A POST_DISK_FREE
-        snapshot_disk_free POST_DISK_FREE
-        build_move_report DISK_FREE POST_DISK_FREE PLAN_ARRAY "Automatic Mode"
-        send_run_notifications "consld8-auto: Automatic run complete"
+    echo ""
+    printf "%b\n" "${CYAN}--------------------------------------------------------${RESET}"
+    if [ "${#PLAN_ARRAY[@]}" -eq 0 ]; then
+        printf "%b\n" "${YELLOW}Nothing on ${DRAIN_SOURCE_DISK} for ${BASE_SHARE} (or no target disk had room). Nothing to do.${RESET}"
+        return 0
     fi
+
+    if [ "$dry_run" = true ]; then
+        printf "%b\n" "${YELLOW}DRY RUN: ${#PLAN_ARRAY[@]} move(s) planned. Rerun with -f to execute.${RESET}"
+        return 0
+    fi
+
+    confirm_and_execute_plan "Disk Migration" "Proceed moving these folders off ${DRAIN_SOURCE_DISK}? (Y/n) [Enter = Yes]: " DISK_FREE
 }
 
 # --- Main Execution Flow ---
@@ -2814,7 +2961,9 @@ if [ "$run_tmdb_refresh" = true ]; then
     exit 0
 fi
 
-if [ "$auto_mode" = true ]; then
+if [ "$drain_mode" = true ]; then
+    run_drain_mode
+elif [ "$auto_mode" = true ]; then
     auto_plan_and_execute
 else
     interactive_consolidation

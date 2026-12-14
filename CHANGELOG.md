@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.3] (Latest)
+## [6.0.4] (Latest)
+
+### ✨ Added
+-   **New `-D <source>:<target1,target2,...>` flag: Disk Migration mode.** Moves a share's folders off one named disk onto one or more named target disks, round-robin, fully consolidating each folder as it moves. Built for manually draining/rebalancing a disk — clearing one before removing it, or spreading out shows that piled onto one disk. The safety margin and any configured per-share disk exclusions are still enforced (a target without room, or excluded for the share, is skipped in favor of the next in rotation); archive-disk preference is intentionally skipped here since the named target always wins. Verified live against real disks: real folders found on the source, an excluded target correctly skipped every round, and genuine round-robin alternation confirmed across two valid targets.
+
+### 🔧 Internal
+-   Factored the near-identical confirm+execute+notify block that Interactive and Auto mode each had their own copy of into one shared `confirm_and_execute_plan()`, now used by all three modes.
+
+---
+
+## [6.0.3]
 
 ### ✨ Added
 -   **Round-robin tie-break on destination disk picks.** Disk selection always used free space as its final tie-break, which tends to pick the exact same single disk for every folder in a run once others are tied (most commonly: several active folders all freed off an archive disk at once, none of them holding any existing files on any normal disk yet). Piling many different active shows onto one disk works against how many can stream from it concurrently. The real efficiency signal — a disk already holding most of a folder's files — still wins outright, since that only ties when every candidate is equally fresh; when disks are genuinely tied, picks now rotate through them instead of always taking the emptiest. Applies to both Interactive and Auto mode.
