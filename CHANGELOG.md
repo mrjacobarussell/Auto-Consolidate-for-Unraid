@@ -4,7 +4,17 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.5] (Latest)
+## [6.0.6] (Latest)
+
+### ✨ Added
+-   **`-D` (Disk Migration mode) is now fully arrow-key driven**, no typed argument required — just run `-D` and pick the source disk to drain with the same arrow-key single-select used elsewhere, then the target disk(s) with the same Spacebar multi-select the `-C` per-share disk picker uses. Verified on a real pty: selected a real disk as source and another as target, both landed correctly, plan generated correctly.
+
+### 🐛 Fixed
+-   While building the above, found the three arrow-key widgets' (single-select, multi-select, the folder picker) main per-keypress `read` had no EOF guard — same class of bug fixed several times earlier in this script: if stdin ever closed while a picker was waiting on a key (dropped SSH session, closed terminal), it would crash the whole script instead of just exiting the picker. Guarded all three.
+
+---
+
+## [6.0.5]
 
 ### ✨ Added
 -   **Safety margins can now be a percent of each disk's own total capacity**, not just a fixed GB number. Both `-s` and the archive-disk margin configured via `-C` accept either form — a plain number is still GB exactly as before (fully backward compatible with existing configs), a number with `%` (e.g. `10%`) reserves that percent of each disk's own total capacity. A fixed GB margin means the same reserve on a small pool as on the biggest array disk; percent scales naturally per disk instead. Verified live against a real disk: a 1% margin passed moves through normally, a 95% margin correctly rejected every one for lack of room.

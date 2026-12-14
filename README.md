@@ -14,7 +14,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.5)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.6)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -48,7 +48,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 
 ### Key Features
 
-* **Three Operation Modes:** **Interactive Mode** for manual control, **Automatic Mode** for fully optimized consolidation planning, or **Disk Migration Mode** (New in v6.0.4) for naming the destination disk(s) yourself — see [Disk Migration](#5-disk-migration-example-draining-a-disk) below.
+* **Three Operation Modes:** **Interactive Mode** for manual control, **Automatic Mode** for fully optimized consolidation planning, or **Disk Migration Mode** (New in v6.0.4, arrow-key driven since v6.0.6) for naming the destination disk(s) yourself — see [Disk Migration](#5-disk-migration-example-draining-a-disk) below.
 * **Fully Automated Cron/Scheduler Support:** Use `-L <path>` (or just a trailing positional path) alongside `-a` to bypass all interactive prompts (Share Selection, Safety Margin, Verbosity), making it perfect for scheduling via the User Scripts plugin or cron.
 * **Intelligent Planning (Auto Mode):** The script scans fragmented folders and picks the best destination disk for each one:
     1.  **Safety Margin filter:** A disk must have at least the configured minimum free space (default 200 GB, or a percent of each disk's own capacity — New in v6.0.5) left over after the move, or it's not considered at all.
@@ -141,7 +141,7 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 | `-m` | Send an **email** report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
 | `-C` | One-time setup wizard for Pushover/email report settings, per-share disk exclusions, and/or TMDB off-air classification + archive disks, then exits. | — |
 | `-X` | Refresh the off-air classification cache for the base share, then exits. Requires TMDB setup via `-C` first. | — |
-| **`-D <src>:<tgt1,tgt2,...>`** (New in v6.0.4) | **Disk Migration mode.** Moves the base share's folders off disk `<src>` onto the given target disk(s), round-robin. See [Disk Migration](#5-disk-migration-example-draining-a-disk) below. | — |
+| **`-D`** (New in v6.0.4, arrow-key driven since v6.0.6) | **Disk Migration mode.** Arrow-key pick a source disk to drain and one or more target disk(s), then every folder found there moves onto the targets, round-robin. See [Disk Migration](#5-disk-migration-example-draining-a-disk) below. | — |
 
 ---
 
@@ -223,15 +223,37 @@ Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {t
 
 ### 5. Disk Migration Example (draining a disk)
 
-Use this when you want direct control over *which* disk(s) a share's folders land on — e.g. clearing a disk before pulling it from the array, or spreading out a pile of shows that ended up concentrated on one disk. Unlike every other mode, you name the destination(s) yourself instead of letting the script score and pick:
+Use this when you want direct control over *which* disk(s) a share's folders land on — e.g. clearing a disk before pulling it from the array, or spreading out a pile of shows that ended up concentrated on one disk. Unlike every other mode, you name the destination(s) yourself instead of letting the script score and pick.
+
+`-D` is arrow-key driven (New in v6.0.6) — just run it, no typing required:
 
 ```bash
-# Move every TVSHOWS folder found on disk5 onto disk1, disk2, and disk3 - round-robin
-# (folder 1 -> disk1, folder 2 -> disk2, folder 3 -> disk3, folder 4 -> disk1, ...)
-./consld8-auto-v6.sh -D disk5:disk1,disk2,disk3 -L /mnt/user/TVSHOWS
+# Dry run first (default) to see the plan
+./consld8-auto-v6.sh -D -L /mnt/user/TVSHOWS
 
-# Dry run first (default) to see the plan, then add -f to actually move
-./consld8-auto-v6.sh -D disk5:disk1,disk2,disk3 -f -L /mnt/user/TVSHOWS
+# Add -f to actually move once the plan looks right
+./consld8-auto-v6.sh -D -f -L /mnt/user/TVSHOWS
 ```
+
+```
+╭─ Disk Migration: choose SOURCE disk to drain for /mnt/user/TVSHOWS ─╮
+│ ↑/↓ move   Enter select
+
+   disk1
+   disk2
+ ▶ disk5
+   disk6
+   ...
+
+╭─ Choose TARGET disk(s) for /mnt/user/TVSHOWS (Space to toggle, Enter to confirm) ─╮
+│ ↑/↓ move  Space toggle  A all/none  Enter confirm
+
+   [x] disk1
+   [x] disk2
+ ▶ [x] disk3
+   ...
+```
+
+Pick the source disk to drain, then Space-toggle one or more target disks and press Enter to confirm — folders are then assigned to the targets round-robin (folder 1 → first target, folder 2 → next, etc.).
 
 Each folder is fully consolidated as it moves, same as every other mode — if a folder also has fragments on other disks, those get merged into the chosen target too, not just the piece that was on `disk5`. The safety margin and any configured disk exclusions for the share still apply: if the next disk in rotation doesn't have room, or is excluded for this share, it's skipped in favor of the next one in the list. Archive-disk preference is the one thing intentionally *not* applied here — you named the target(s), so that choice always wins.

@@ -1,9 +1,27 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.5)
-VERSION="6.0.5"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.6)
+VERSION="6.0.6"
 # --- Version Notes ---
+# v6.0.6: FEATURE - -D (Disk Migration mode) is now fully arrow-key driven
+#         instead of requiring a typed '<source>:<target1,target2,...>'
+#         argument - run -D alone and pick the source disk to drain with the
+#         same arrow_single_select used elsewhere, then the target disk(s)
+#         with the same arrow_multi_select (Spacebar to toggle, Enter to
+#         confirm) used by the -C per-share disk picker. Verified correct on
+#         a real pty (not piped stdin, which has its own key-timing quirks
+#         unrelated to real terminal use): selected disk8 as source and disk6
+#         as target, both landed correctly, plan generated correctly.
+#         FIX - While testing this, found the three arrow-key widgets'
+#         (single-select, multi-select, the folder picker) main per-keypress
+#         `read -rsn1` had no EOF guard - same class of bug fixed several
+#         times earlier in this file (grep, rsync, the -C "Press Enter"
+#         prompts): if stdin ever closes while a picker is waiting on a key
+#         (dropped SSH session, closed terminal), it would crash the whole
+#         script under `set -e` instead of just exiting the picker. Guarded
+#         all three with `|| break`.
+#
 # v6.0.5: FEATURE - Safety margins (-s and the archive margin set via -C) can
 #         now be a percent of each disk's own total capacity (e.g. '10%'),
 #         not just a fixed GB number. A fixed GB margin means the same
@@ -433,12 +451,12 @@ get_disk_paths() {
 usage(){
 cat << EOF
 consld8-auto v$VERSION
-usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-n <spec>|-p|-m|-C|-X|-D <src>:<tgt1,tgt2,...>] [base_share_path]
+usage: consld8-auto [options:-h|-t|-f|-v|-a|-I|-L <path>|-s <GB>|-n <spec>|-p|-m|-C|-X|-D] [base_share_path]
 This script has three modes:
 1. Interactive Mode (Requires -I flag): Toggle-select folders; auto-picks best destination disk per folder.
 2. Automatic Mode (Requires -a flag): Scans all folders and generates an optimized move plan.
-3. Disk Migration (Requires -D flag): Move one share's folders off a specific disk onto one or
-   more target disks, round-robin, fully consolidating each folder as it moves.
+3. Disk Migration (Requires -D flag): Arrow-key pick a source disk to drain and one or more
+   target disk(s) for a share, then move every folder found there, round-robin.
 options:
   -h      Display this usage information.
   -t      Perform a test run (Dry Run). No files will be moved.
@@ -460,13 +478,13 @@ options:
             disk exclusions, and/or TMDB off-air classification + archive disks, then exit.
   -X        Refresh the off-air classification cache for the base share, then exit.
             Requires TMDB classification to be configured first via -C.
-  -D <src>:<tgt1,tgt2,...>
-            Disk Migration mode: move the base share's folders that are on disk <src>
-            onto the given target disk(s), round-robin (folder 1 -> first target,
-            folder 2 -> next target, etc.), fully consolidating each folder as it
-            moves. Still respects the safety margin and any configured disk
-            exclusions - a target without room, or excluded for this share, is
-            skipped in favor of the next one in the list.
+  -D        Disk Migration mode: arrow-key pick a source disk to drain and one or more
+            target disk(s) (Spacebar to toggle, Enter to confirm), then every folder
+            found on the source for the base share moves onto the targets, round-robin
+            (folder 1 -> first target, folder 2 -> next target, etc.), fully
+            consolidating each folder as it moves. Still respects the safety margin
+            and any configured disk exclusions - a target without room, or excluded
+            for this share, is skipped in favor of the next one in the list.
 EOF
 }
 # Set shell options
@@ -499,7 +517,7 @@ DRAIN_SOURCE_DISK=""
 DRAIN_TARGET_DISKS=()
 # -------------------
 # --- Argument Parsing ---
-while getopts "htfvaIL:s:n:pmCXD:" opt; do
+while getopts "htfvaIL:s:n:pmCXD" opt; do
   case "$opt" in
     h)
       usage
@@ -562,31 +580,6 @@ while getopts "htfvaIL:s:n:pmCXD:" opt; do
     D)
       drain_mode=true
       mode_set_by_arg=true
-      if [[ "$OPTARG" != *:* ]]; then
-          printf "%b\n" "${RED}Error: -D requires '<source_disk>:<target1,target2,...>', e.g. -D disk5:disk1,disk2. Exiting.${RESET}" >&2
-          exit 1
-      fi
-      DRAIN_SOURCE_DISK="${OPTARG%%:*}"
-      IFS=',' read -r -a DRAIN_TARGET_DISKS <<< "${OPTARG#*:}"
-      if [ -z "$DRAIN_SOURCE_DISK" ] || [ ${#DRAIN_TARGET_DISKS[@]} -eq 0 ]; then
-          printf "%b\n" "${RED}Error: -D requires both a source disk and at least one target disk. Exiting.${RESET}" >&2
-          exit 1
-      fi
-      if [ ! -d "/mnt/$DRAIN_SOURCE_DISK" ]; then
-          printf "%b\n" "${RED}Error: source disk '$DRAIN_SOURCE_DISK' not found under /mnt/. Exiting.${RESET}" >&2
-          exit 1
-      fi
-      drain_target_check=""
-      for drain_target_check in "${DRAIN_TARGET_DISKS[@]}"; do
-          if [ ! -d "/mnt/$drain_target_check" ]; then
-              printf "%b\n" "${RED}Error: target disk '$drain_target_check' not found under /mnt/. Exiting.${RESET}" >&2
-              exit 1
-          fi
-          if [ "$drain_target_check" = "$DRAIN_SOURCE_DISK" ]; then
-              printf "%b\n" "${RED}Error: '$drain_target_check' can't be both the source and a target. Exiting.${RESET}" >&2
-              exit 1
-          fi
-      done
       ;;
     *)
       printf "%b\n" "${YELLOW}Unknown option (ignored): -$OPTARG${RESET}" >&2
@@ -961,7 +954,7 @@ arrow_single_select() {
             printf "%b\n" " $as_mark ${_as_items[$as_i]}"
         done
         local as_key
-        IFS= read -rsn1 as_key
+        IFS= read -rsn1 as_key || break
         case "$as_key" in
             "")
                 break
@@ -1023,7 +1016,7 @@ arrow_multi_select() {
             printf "%b\n" " $am_mark $am_box ${_am_items[$am_i]}"
         done
         local am_key
-        IFS= read -rsn1 am_key
+        IFS= read -rsn1 am_key || break
         case "$am_key" in
             "")
                 break
@@ -2322,7 +2315,7 @@ interactive_consolidation() {
         fi
 
         local key
-        IFS= read -rsn1 key
+        IFS= read -rsn1 key || break
 
         if [ "$in_type_mode" = true ]; then
             case "$key" in
@@ -2868,6 +2861,27 @@ auto_plan_and_execute() {
 # per-share disk exclusions are still enforced: a target without room, or excluded for
 # this share, is skipped in favor of the next one in rotation.
 run_drain_mode() {
+    local drain_disk_paths=() drain_disk_names=() ddp
+    get_disk_paths drain_disk_paths
+    for ddp in "${drain_disk_paths[@]}"; do drain_disk_names+=("${ddp#/mnt/}"); done
+
+    local drain_src_idx
+    arrow_single_select drain_disk_names "Disk Migration: choose SOURCE disk to drain for ${BASE_SHARE}" drain_src_idx
+    DRAIN_SOURCE_DISK="${drain_disk_names[$drain_src_idx]}"
+
+    local drain_target_names=() ddn
+    for ddn in "${drain_disk_names[@]}"; do
+        if [ "$ddn" != "$DRAIN_SOURCE_DISK" ]; then drain_target_names+=("$ddn"); fi
+    done
+
+    local drain_target_result=()
+    arrow_multi_select drain_target_names "Choose TARGET disk(s) for ${BASE_SHARE} (Space to toggle, Enter to confirm)" drain_target_result
+    if [ ${#drain_target_result[@]} -eq 0 ]; then
+        printf "%b\n" "${RED}No target disks selected. Aborting Disk Migration.${RESET}"
+        return 1
+    fi
+    DRAIN_TARGET_DISKS=("${drain_target_result[@]}")
+
     local share_rel="${BASE_SHARE#/mnt/user/}"
     local src_path="/mnt/$DRAIN_SOURCE_DISK"
 
