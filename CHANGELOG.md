@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.4] (Latest)
+## [6.0.5] (Latest)
+
+### ✨ Added
+-   **Safety margins can now be a percent of each disk's own total capacity**, not just a fixed GB number. Both `-s` and the archive-disk margin configured via `-C` accept either form — a plain number is still GB exactly as before (fully backward compatible with existing configs), a number with `%` (e.g. `10%`) reserves that percent of each disk's own total capacity. A fixed GB margin means the same reserve on a small pool as on the biggest array disk; percent scales naturally per disk instead. Verified live against a real disk: a 1% margin passed moves through normally, a 95% margin correctly rejected every one for lack of room.
+
+---
+
+## [6.0.4]
 
 ### ✨ Added
 -   **New `-D <source>:<target1,target2,...>` flag: Disk Migration mode.** Moves a share's folders off one named disk onto one or more named target disks, round-robin, fully consolidating each folder as it moves. Built for manually draining/rebalancing a disk — clearing one before removing it, or spreading out shows that piled onto one disk. The safety margin and any configured per-share disk exclusions are still enforced (a target without room, or excluded for the share, is skipped in favor of the next in rotation); archive-disk preference is intentionally skipped here since the named target always wins. Verified live against real disks: real folders found on the source, an excluded target correctly skipped every round, and genuine round-robin alternation confirmed across two valid targets.

@@ -14,7 +14,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.4)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.5)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -51,7 +51,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 * **Three Operation Modes:** **Interactive Mode** for manual control, **Automatic Mode** for fully optimized consolidation planning, or **Disk Migration Mode** (New in v6.0.4) for naming the destination disk(s) yourself — see [Disk Migration](#5-disk-migration-example-draining-a-disk) below.
 * **Fully Automated Cron/Scheduler Support:** Use `-L <path>` (or just a trailing positional path) alongside `-a` to bypass all interactive prompts (Share Selection, Safety Margin, Verbosity), making it perfect for scheduling via the User Scripts plugin or cron.
 * **Intelligent Planning (Auto Mode):** The script scans fragmented folders and picks the best destination disk for each one:
-    1.  **Safety Margin filter:** A disk must have at least the configured minimum free space (default 200 GB) left over after the move, or it's not considered at all.
+    1.  **Safety Margin filter:** A disk must have at least the configured minimum free space (default 200 GB, or a percent of each disk's own capacity — New in v6.0.5) left over after the move, or it's not considered at all.
     2.  **Archive preference** (if configured): an archive disk is preferred for off-air folders and ruled out for active ones — see [Archive Disks](#4-off-air-classification--archive-disks-example) below.
     3.  **Most files already there:** among what's left, the disk already holding the most files for that folder wins, reducing the amount of data that actually needs to move.
     4.  **Free space, with round-robin on real ties (New in v6.0.3):** when multiple disks are genuinely tied on everything above, the run rotates through them instead of always picking whichever looks emptiest — so a batch of folders (e.g. several active shows freed off an archive disk at once) spreads out instead of piling onto one disk, which matters for how many can stream from it at the same time.
@@ -135,7 +135,7 @@ The script defaults to **Test Mode (Dry Run)** for safety. Use the `-f` flag to 
 | `-a` | **FULL AUTOMATIC PLANNING MODE.** Scans all folders, generates an optimized plan, and executes (if `-f` is also used). | Auto |
 | `-I` | **INTERACTIVE MODE.** Prompts you to select one or more folders and a destination disk for each. | Interactive |
 | **`-L <path>`** | Sets the base share path (e.g., `/mnt/user/TVSHOWS`) non-interactively. **REQUIRED for fully non-interactive execution with `-a`** (or just pass the path as the last argument, see below). | Auto |
-| `-s <GB>` | Sets the required minimum Safety Buffer in Gigabytes, overriding the default (200 GB). | Both |
+| `-s <GB\|N%>` | Sets the required minimum Safety Buffer, overriding the default (200 GB). A plain number is GB; a number with `%` (New in v6.0.5) is a percent of each disk's own total capacity, e.g. `-s 10%`. | Both |
 | `-n <spec>` | Restrict folders by first letter: single letters, ranges, comma lists (`A-C`, `A,B,D`, mixed `A-C,F`), or `#` for names not starting A-Z. Prompted interactively if omitted. | Both |
 | `-p` | Send a **Pushover** notification report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
 | `-m` | Send an **email** report after a completed (non-dry-run) run. Requires `-C` setup first. | Both |
@@ -192,7 +192,7 @@ Picking **Per-Share Disks** walks you through, all with the same arrow-key + Spa
 1. Choose which share to configure (one entry per top-level `/mnt/user/` share).
 2. Select archive disks for that share (Spacebar to toggle, Enter to confirm).
 3. Select excluded disks for that share — a disk picked in both steps is treated as excluded (exclusion wins), with a warning.
-4. If you picked any archive disks, set their safety margin in GB.
+4. If you picked any archive disks, set their safety margin — a number of GB, or a percent like `10%` of each disk's own total capacity (New in v6.0.5).
 
 **Archive disks and exclusions are per-share**, same as unRAID's own per-share Excluded Disks — `TVSHOWS` and `MOVIES` can each have their own archive disks and exclusion list, configured independently by running this flow again and picking a different share. (Configs from before v6.0.0 had one global archive disk list; it auto-migrates to the `TVSHOWS` share on first run so nothing breaks, and from then on `-C` manages it per share.)
 

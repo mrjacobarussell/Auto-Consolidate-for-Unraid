@@ -1,9 +1,26 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.4)
-VERSION="6.0.4"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.5)
+VERSION="6.0.5"
 # --- Version Notes ---
+# v6.0.5: FEATURE - Safety margins (-s and the archive margin set via -C) can
+#         now be a percent of each disk's own total capacity (e.g. '10%'),
+#         not just a fixed GB number. A fixed GB margin means the same
+#         reserve on a 2TB pool as on a 7.3TB array disk; percent scales
+#         naturally per disk instead. Plain numbers still mean GB exactly as
+#         before - fully backward compatible with existing configs. New
+#         resolve_margin_kb() resolves a margin spec to a KB amount for one
+#         specific disk (percent has to be resolved per-disk, not once
+#         globally, since the same "10%" is a different absolute amount on
+#         different-sized disks); replaces the old single precomputed
+#         ACTIVE_MIN_FREE_KB/ARCHIVE_MIN_FREE_KB globals at every margin
+#         check site in all three modes (Interactive, Auto, Disk Migration).
+#         init_disk_state() now also tracks each disk's total capacity
+#         (DISK_TOTAL_KB) alongside free space to support this. Verified
+#         live against a real disk: 1% margin passed moves through, 95%
+#         margin correctly rejected every one for lack of room.
+#
 # v6.0.4: FEATURE - New -D <source>:<target1,target2,...> flag: Disk Migration
 #         mode. Moves a share's folders off one named disk onto one or more
 #         named target disks, round-robin (folder 1 -> first target, folder 2
@@ -432,7 +449,9 @@ options:
   -L <path> Set the base share path (e.g., /mnt/user/TVSHOWS) non-interactively.
             REQUIRED for non-interactive cron execution with -a.
             (A trailing positional path argument, e.g. '-a -f /mnt/user/TVSHOWS', works the same way.)
-  -s <GB>   Sets the required minimum Safety Buffer in Gigabytes (GB). Overrides default (${DEFAULT_SAFETY_BUFFER_GB} GB).
+  -s <GB|N%> Sets the required minimum Safety Buffer, as a fixed number of Gigabytes (GB)
+            or a percent of each disk's own total capacity (e.g. '10%'). Overrides
+            default (${DEFAULT_SAFETY_BUFFER_GB} GB).
   -n <spec> Restrict folders by first letter, non-interactively. Accepts single letters,
             ranges, and '#' for names not starting A-Z, comma-separated (e.g. 'A-C', 'A,B,D', 'A-C,#').
   -p        Send a Pushover notification report when the run finishes moving files.
@@ -468,7 +487,6 @@ mode_set_by_arg=false
 share_set_by_arg=false
 safety_set_by_arg=false
 SAFETY_BUFFER_GB="${DEFAULT_SAFETY_BUFFER_GB}"
-ACTIVE_MIN_FREE_KB=0
 SCRIPT_VERSION="$VERSION"
 send_pushover=false
 send_mail=false
@@ -517,8 +535,11 @@ while getopts "htfvaIL:s:n:pmCXD:" opt; do
       if [[ "$OPTARG" =~ ^[0-9]+$ ]] && (( OPTARG > 0 )); then
           SAFETY_BUFFER_GB="$OPTARG"
           safety_set_by_arg=true
+      elif [[ "$OPTARG" =~ ^[0-9]+%$ ]] && (( ${OPTARG%\%} > 0 )) && (( ${OPTARG%\%} < 100 )); then
+          SAFETY_BUFFER_GB="$OPTARG"
+          safety_set_by_arg=true
       else
-          printf "%b\n" "${RED}Error: -s flag requires a positive integer value in Gigabytes. Exiting.${RESET}" >&2
+          printf "%b\n" "${RED}Error: -s flag requires a positive integer number of GB, or a percent like '10%%' (1-99). Exiting.${RESET}" >&2
           exit 1
       fi
       ;;
@@ -623,7 +644,7 @@ if [ -f "$CONFIG_FILE" ]; then
     for cfg_arch_var in $(compgen -v "ARCHIVE_DISKS__" 2>/dev/null | sort); do
         cfg_arch_val="${!cfg_arch_var}"
         if [ -n "$cfg_arch_val" ]; then
-            printf "%b\n" "  Archive disks (${BLUE}${cfg_arch_var#ARCHIVE_DISKS__}${RESET}): ${GREEN}${cfg_arch_val}${RESET} (margin: ${BLUE}${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} GB${RESET})"
+            printf "%b\n" "  Archive disks (${BLUE}${cfg_arch_var#ARCHIVE_DISKS__}${RESET}): ${GREEN}${cfg_arch_val}${RESET} (margin: ${BLUE}$(margin_display_string "${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}")${RESET})"
             cfg_arch_any=true
         fi
     done
@@ -861,8 +882,10 @@ configure_notifications() {
                 printf "%b\n" "${GREEN}${chosen_share}: archive=[${ps_archive_joined:-none}] excluded=[${ps_exclude_joined:-none}]${RESET}"
 
                 if [ -n "$ps_archive_joined" ]; then
-                    read -r -p "Archive disk safety margin in GB (current: ${cfg_archive_safety_gb:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}, blank = keep): " ps_margin_input || true
+                    read -r -p "Archive disk safety margin - GB or a percent like '10%' (current: $(margin_display_string "${cfg_archive_safety_gb:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"), blank = keep): " ps_margin_input || true
                     if [[ "$ps_margin_input" =~ ^[0-9]+$ ]]; then
+                        cfg_archive_safety_gb="$ps_margin_input"
+                    elif [[ "$ps_margin_input" =~ ^[1-9][0-9]*%$ ]] && (( ${ps_margin_input%\%} < 100 )); then
                         cfg_archive_safety_gb="$ps_margin_input"
                     elif [ -z "$cfg_archive_safety_gb" ]; then
                         cfg_archive_safety_gb="$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB"
@@ -1640,8 +1663,10 @@ verify_move_still_safe() {
     live_free_kb=$(df -P "/mnt/$disk_name" 2>/dev/null | tail -1 | awk '{ print $4 }')
     live_free_kb="${live_free_kb:-0}"
 
-    local margin_kb="$ACTIVE_MIN_FREE_KB"
-    if is_archive_disk "$disk_name" "$BASE_SHARE"; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+    local margin_spec="$SAFETY_BUFFER_GB"
+    if is_archive_disk "$disk_name" "$BASE_SHARE"; then margin_spec="${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"; fi
+    local margin_kb
+    margin_kb=$(resolve_margin_kb "$margin_spec" "$disk_name")
 
     if [ "$((live_free_kb - required_kb))" -lt "$margin_kb" ]; then
         return 1
@@ -1783,36 +1808,41 @@ select_base_share() {
 
 # Function to prompt the user for the minimum free space safety margin in GB
 prompt_for_min_free_space() {
-    local default_gb="$SAFETY_BUFFER_GB"
+    local default_spec="$SAFETY_BUFFER_GB"
 
     printf "%b\n" "${CYAN}--- Safety Margin Configuration ---${RESET}"
-    printf "%b\n" "The current default minimum free space safety margin is ${BLUE}${default_gb} GB${RESET}."
+    printf "%b\n" "The current default minimum free space safety margin is ${BLUE}$(margin_display_string "$default_spec")${RESET}."
     printf "%b\n" "This script will ensure the destination disk has at least this much free space AFTER the move."
 
     while true; do
         local prompt_str
-        printf -v prompt_str "Enter a new minimum free space amount (in GB) or press Enter to use the default of %b GB: " "${GREEN}${default_gb}${RESET}"
-        read -r -p "$prompt_str" USER_INPUT_GB
+        printf -v prompt_str "Enter a new minimum free space amount - a number of GB, or a percent like '10%%' - or press Enter to use the default of %b: " "${GREEN}$(margin_display_string "$default_spec")${RESET}"
+        read -r -p "$prompt_str" USER_INPUT_SPEC
 
-        if [ -z "$USER_INPUT_GB" ]; then
-            printf "%b\n" "Using current safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        if [ -z "$USER_INPUT_SPEC" ]; then
+            printf "%b\n" "Using current safety margin: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
             return 0
         fi
-        if [[ "$USER_INPUT_GB" =~ ^[1-9][0-9]*$ ]]; then
-            SAFETY_BUFFER_GB="$USER_INPUT_GB"
-            printf "%b\n" "Safety margin set to: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        if [[ "$USER_INPUT_SPEC" =~ ^[1-9][0-9]*$ ]]; then
+            SAFETY_BUFFER_GB="$USER_INPUT_SPEC"
+            printf "%b\n" "Safety margin set to: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
+            return 0
+        elif [[ "$USER_INPUT_SPEC" =~ ^[1-9][0-9]*%$ ]] && (( ${USER_INPUT_SPEC%\%} < 100 )); then
+            SAFETY_BUFFER_GB="$USER_INPUT_SPEC"
+            printf "%b\n" "Safety margin set to: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
             return 0
         else
-            printf "%b\n" "${RED}Invalid input. Please enter a positive whole number for GB or press Enter.${RESET}" >&2
+            printf "%b\n" "${RED}Invalid input. Please enter a positive whole number of GB, a percent like '10%%' (1-99), or press Enter.${RESET}" >&2
         fi
     done
 }
 
-# --- Helper: Populate DISK_FREE and DISK_SHARE_USAGE associative arrays ---
-# Declares both arrays as global (-gA) so child functions can write to them reliably.
-# Uses global BASE_SHARE and ACTIVE_MIN_FREE_KB.
+# --- Helper: Populate DISK_FREE, DISK_TOTAL_KB, and DISK_SHARE_USAGE associative arrays ---
+# Declares all three as global (-gA) so child functions can write to them reliably.
+# Uses global BASE_SHARE.
 init_disk_state() {
     declare -gA DISK_FREE=()
+    declare -gA DISK_TOTAL_KB=()
     declare -gA DISK_SHARE_USAGE=()
     local disk_paths=()
     get_disk_paths disk_paths
@@ -1822,15 +1852,19 @@ init_disk_state() {
     print_scan_quip
     for d_path in "${disk_paths[@]}"; do
         local disk_name="${d_path#/mnt/}"
-        local current_free
-        current_free=$(df -P "$d_path" 2>/dev/null | tail -1 | awk '{ print $4 }')
+        local current_free current_total
+        read -r current_total current_free < <(df -P "$d_path" 2>/dev/null | tail -1 | awk '{ print $2, $4 }')
 
         if ! [[ "$current_free" =~ ^[0-9]+$ ]]; then
             current_free=0
             printf "%b\n" "${YELLOW}  WARNING: Failed to read free space for $disk_name. Assuming 0KB free.${RESET}"
         fi
+        if ! [[ "$current_total" =~ ^[0-9]+$ ]]; then
+            current_total=0
+        fi
 
         DISK_FREE["$disk_name"]="$current_free"
+        DISK_TOTAL_KB["$disk_name"]="$current_total"
 
         local current_share_usage=0
         if [ -d "$d_path/$share_path_relative" ]; then
@@ -1842,6 +1876,41 @@ init_disk_state() {
             printf "%b\n" "  $disk_name: Free=${BLUE}$(numfmt --to=iec --from-unit=1K ${DISK_FREE[$disk_name]})${RESET}, ShareUsed=${BLUE}$(numfmt --to=iec --from-unit=1K ${DISK_SHARE_USAGE[$disk_name]})${RESET}"
         fi
     done
+}
+
+# Resolves a margin spec ("200" = fixed GB, "10%" = percent of that disk's own total
+# capacity) to a concrete KB amount for one specific disk. Percent has to be resolved
+# per-disk rather than once globally, since the same "10%" means a different KB amount
+# on a 2TB pool vs a 7.3TB array disk. Falls back to a live `df` call for total capacity
+# if DISK_TOTAL_KB (populated by init_disk_state) doesn't have this disk yet - keeps
+# this safe to call from verify_move_still_safe, which runs after planning without
+# re-scanning disk state.
+resolve_margin_kb() {
+    local margin_spec="$1" disk_name="$2"
+
+    if [[ "$margin_spec" =~ ^([0-9]+)%$ ]]; then
+        local pct="${BASH_REMATCH[1]}"
+        local total_kb="${DISK_TOTAL_KB[$disk_name]:-}"
+        if [ -z "$total_kb" ] || [ "$total_kb" -eq 0 ]; then
+            total_kb=$(df -P "/mnt/$disk_name" 2>/dev/null | tail -1 | awk '{ print $2 }')
+            total_kb="${total_kb:-0}"
+        fi
+        echo $(( total_kb * pct / 100 ))
+    else
+        echo $(( margin_spec * 1024 * 1024 ))
+    fi
+}
+
+# Human-readable form of a margin spec for banners/summaries, since a percent-based
+# margin resolves to a different absolute size per disk and can't be shown as one
+# fixed GB figure the way the old plain-GB-only margin could.
+margin_display_string() {
+    local margin_spec="$1"
+    if [[ "$margin_spec" =~ ^[0-9]+%$ ]]; then
+        echo "${margin_spec} of each disk's total capacity"
+    else
+        echo "$(numfmt --to=iec --from-unit=1K $((margin_spec * 1024 * 1024)))"
+    fi
 }
 
 # Picks the winning line from a scored candidate file (lines of
@@ -1885,7 +1954,7 @@ pick_best_candidate() {
 }
 
 # --- Helper: Find best destination disk for a share component ---
-# Uses DISK_FREE (pre-populated by init_disk_state) and ACTIVE_MIN_FREE_KB.
+# Uses DISK_FREE (pre-populated by init_disk_state) and SAFETY_BUFFER_GB/ARCHIVE_SAFETY_BUFFER_GB.
 # Result written to nameref variable passed as $2.
 # Returns 1 if no valid disk found.
 find_best_disk_for_folder() {
@@ -1933,8 +2002,10 @@ find_best_disk_for_folder() {
         if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
 
         local DFREE="${DISK_FREE[$disk_name]:-0}"
-        local margin_kb="$ACTIVE_MIN_FREE_KB"
-        if [ "$disk_is_archive" = true ]; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+        local margin_spec="$SAFETY_BUFFER_GB"
+        if [ "$disk_is_archive" = true ]; then margin_spec="${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"; fi
+        local margin_kb
+        margin_kb=$(resolve_margin_kb "$margin_spec" "$disk_name")
         if [ "$((DFREE - REQUIRED_SPACE))" -lt "$margin_kb" ]; then
             continue
         fi
@@ -2072,10 +2143,8 @@ interactive_consolidation() {
     if [ "$safety_set_by_arg" = false ]; then
         prompt_for_min_free_space
     else
-        printf "%b\n" "Safety margin set by -s flag: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+        printf "%b\n" "Safety margin set by -s flag: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
     fi
-    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
-    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
     echo ""
 
     local filter_consolidated=false
@@ -2469,8 +2538,10 @@ interactive_consolidation() {
             if [ "$ic_req" -lt 0 ]; then ic_req=0; fi
 
             local ic_dfree="${IC_DISK_FREE[$ic_dname]:-0}"
-            local ic_margin_kb="$ACTIVE_MIN_FREE_KB"
-            if [ "$ic_is_archive" = true ]; then ic_margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+            local ic_margin_spec="$SAFETY_BUFFER_GB"
+            if [ "$ic_is_archive" = true ]; then ic_margin_spec="${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"; fi
+            local ic_margin_kb
+            ic_margin_kb=$(resolve_margin_kb "$ic_margin_spec" "$ic_dname")
             if [ "$((ic_dfree - ic_req))" -lt "$ic_margin_kb" ]; then continue; fi
 
             local ic_fcount=0
@@ -2533,16 +2604,14 @@ auto_plan_and_execute() {
         prompt_for_min_free_space
     else
         if [ "$safety_set_by_arg" = true ]; then
-            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using safety margin set by -s: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using safety margin set by -s: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
         else
-            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using default safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            printf "%b\n" "${YELLOW}Non-Interactive Mode: Using default safety margin: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
         fi
     fi
 
-    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
-    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
     printf "%b\n" "Base Share: ${BLUE}$BASE_SHARE${RESET}"
-    printf "%b\n" "Safety Margin: ${BLUE}$(numfmt --to=iec --from-unit=1K $ACTIVE_MIN_FREE_KB)${RESET} minimum free space"
+    printf "%b\n" "Safety Margin: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET} minimum free space"
 
     if [ "$dry_run" = true ]; then
         printf "%b\n" ">> MODE: ${YELLOW}DRY RUN (Planning Only, no files will move)${RESET}"
@@ -2704,8 +2773,10 @@ auto_plan_and_execute() {
             if [ "$REQUIRED_SPACE" -lt 0 ]; then REQUIRED_SPACE=0; fi
 
             local DFREE="${DISK_FREE[$disk_name]}"
-            local margin_kb="$ACTIVE_MIN_FREE_KB"
-            if [ "$disk_is_archive" = true ]; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+            local margin_spec="$SAFETY_BUFFER_GB"
+            if [ "$disk_is_archive" = true ]; then margin_spec="${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"; fi
+            local margin_kb
+            margin_kb=$(resolve_margin_kb "$margin_spec" "$disk_name")
 
             if [ "$((DFREE - REQUIRED_SPACE))" -lt "$margin_kb" ]; then
                 if [ $verbose -gt 2 ]; then printf "%b\n" "    ${YELLOW}$disk_name FAILED safety check.${RESET}"; fi
@@ -2811,13 +2882,11 @@ run_drain_mode() {
         prompt_for_min_free_space
     else
         if [ "$safety_set_by_arg" = true ]; then
-            printf "%b\n" "${YELLOW}Using safety margin set by -s: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            printf "%b\n" "${YELLOW}Using safety margin set by -s: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
         else
-            printf "%b\n" "${YELLOW}Using default safety margin: ${BLUE}${SAFETY_BUFFER_GB} GB${RESET}"
+            printf "%b\n" "${YELLOW}Using default safety margin: ${BLUE}$(margin_display_string "$SAFETY_BUFFER_GB")${RESET}"
         fi
     fi
-    ACTIVE_MIN_FREE_KB=$((SAFETY_BUFFER_GB * 1024 * 1024))
-    ARCHIVE_MIN_FREE_KB=$((${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB} * 1024 * 1024))
 
     if [ "$letter_filter_set_by_arg" = true ]; then
         parse_letter_filter "$LETTER_FILTER_SPEC"
@@ -2884,8 +2953,10 @@ run_drain_mode() {
             local required_kb=$((total_size - ${cand_current_kb:-0}))
             if [ "$required_kb" -lt 0 ]; then required_kb=0; fi
 
-            local margin_kb="$ACTIVE_MIN_FREE_KB"
-            if is_archive_disk "$candidate" "$BASE_SHARE"; then margin_kb="$ARCHIVE_MIN_FREE_KB"; fi
+            local margin_spec="$SAFETY_BUFFER_GB"
+            if is_archive_disk "$candidate" "$BASE_SHARE"; then margin_spec="${ARCHIVE_SAFETY_BUFFER_GB:-$DEFAULT_ARCHIVE_SAFETY_BUFFER_GB}"; fi
+            local margin_kb
+            margin_kb=$(resolve_margin_kb "$margin_spec" "$candidate")
 
             local cand_free="${DISK_FREE[$candidate]:-0}"
             if [ "$((cand_free - required_kb))" -lt "$margin_kb" ]; then
