@@ -4,7 +4,14 @@ All notable changes to the `consld8-auto` script will be documented in this file
 
 ---
 
-## [6.0.2] (Latest)
+## [6.0.3] (Latest)
+
+### ✨ Added
+-   **Round-robin tie-break on destination disk picks.** Disk selection always used free space as its final tie-break, which tends to pick the exact same single disk for every folder in a run once others are tied (most commonly: several active folders all freed off an archive disk at once, none of them holding any existing files on any normal disk yet). Piling many different active shows onto one disk works against how many can stream from it concurrently. The real efficiency signal — a disk already holding most of a folder's files — still wins outright, since that only ties when every candidate is equally fresh; when disks are genuinely tied, picks now rotate through them instead of always taking the emptiest. Applies to both Interactive and Auto mode.
+
+---
+
+## [6.0.2]
 
 ### 🐛 Fixed
 Two related ownership bugs found live on the same real folder:

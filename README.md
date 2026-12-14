@@ -14,7 +14,7 @@ If this script helps you keep your unRAID array tidy, please consider supporting
 
 ![image](https://github.com/mrjacobarussell/Auto-Consolidate-for-Unraid/blob/main/example.png)
 
-# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.2)
+# 💾 consld8-auto: UnRAID Share Consolidation Script (v6.0.3)
 
 **A powerful bash script for managing and consolidating fragmented user shares across your unRAID array disks.**
 
@@ -54,7 +54,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
     1.  **Safety Margin filter:** A disk must have at least the configured minimum free space (default 200 GB) left over after the move, or it's not considered at all.
     2.  **Archive preference** (if configured): an archive disk is preferred for off-air folders and ruled out for active ones — see [Archive Disks](#4-off-air-classification--archive-disks-example) below.
     3.  **Most files already there:** among what's left, the disk already holding the most files for that folder wins, reducing the amount of data that actually needs to move.
-    4.  **Free space:** used as the final tie-breaker.
+    4.  **Free space, with round-robin on real ties (New in v6.0.3):** when multiple disks are genuinely tied on everything above, the run rotates through them instead of always picking whichever looks emptiest — so a batch of folders (e.g. several active shows freed off an archive disk at once) spreads out instead of piling onto one disk, which matters for how many can stream from it at the same time.
 * **Interactive multi-select:** Toggle folders one at a time, or enter a range/list in one go (`1-6`, `1,3,5`, mixed `1-3,6`) instead of a redraw per selection.
 * **Pushover & email reports:** Run `-C` once to configure Pushover push notifications and/or an email recipient. Use `-p` / `-m` on future runs to get a report of every folder moved + destination disk, plus free space before/after, per disk.
 * **Letter filter (New in v4.1.0):** Restrict which folders get listed/planned by first letter with `-n` (e.g. `A-C`, `A,B,D`, mixed `A-C,F`, or `#` for names not starting A-Z) — useful for working through a huge share in batches.

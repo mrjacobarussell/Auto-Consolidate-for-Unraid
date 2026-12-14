@@ -1,9 +1,24 @@
 #!/bin/bash
 set -e # Exit immediately if a command exits with a non-zero status.
 set -o errtrace # Propagate the ERR trap into functions/subshells so failures aren't silent.
-# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.2)
-VERSION="6.0.2"
+# consld8-auto - Fully Automated or Interactive Consolidation for unRAID (v6.0.3)
+VERSION="6.0.3"
 # --- Version Notes ---
+# v6.0.3: FEATURE - Round-robin tie-break on destination disk picks. Disk
+#         selection always preferred whichever qualifying disk had the most
+#         free space as its final tie-break, which tends to pick the exact
+#         same single disk for every folder in a run once others are tied
+#         (most commonly: several active folders all freed off an archive
+#         disk at once, where none of them have any existing files on any
+#         normal disk yet). Piling many different active shows onto one disk
+#         works against how many can stream from it at once. New
+#         pick_best_candidate() keeps the real efficiency signal - a disk
+#         already holding most of a folder's files always wins outright,
+#         since that only ties when every candidate is equally fresh - but
+#         when disks are genuinely tied, rotates through them instead of
+#         always taking the emptiest. Replaces the plain sort+head used in
+#         both Interactive and Auto mode (and the unused dead-code twin).
+#
 # v6.0.2: FIX - Two related ownership bugs found live on the same real folder.
 #         (1) execute_move() created the new top-level destination folder with
 #         `mkdir -p` before rsync ran, but never set its ownership. rsync -a
@@ -1769,6 +1784,46 @@ init_disk_state() {
     done
 }
 
+# Picks the winning line from a scored candidate file (lines of
+# archive_rank,file_count,free_kb,disk_name). The genuine efficiency signal - a disk
+# already holding most of a folder's files - still wins outright, since candidates only
+# tie on that once every disk is equally fresh/fragmented (e.g. a folder being freed off
+# an archive disk, where no normal disk holds any of it yet). When several disks really
+# are tied, rotates through them by round-robin instead of always taking whichever has
+# the most free space - so a run placing many active folders doesn't pile them all onto
+# whichever single disk happens to look emptiest, which matters for how many can stream
+# from that disk at once. Result (one CSV line) written to nameref $2.
+pick_best_candidate() {
+    local candidates_file="$1"
+    local -n _pick_out="$2"
+
+    local best_rank
+    best_rank=$(cut -d, -f1 "$candidates_file" | sort -n | head -n1)
+    local tier1_file tier2_file
+    tier1_file=$(mktemp)
+    awk -F, -v r="$best_rank" '$1 == r' "$candidates_file" > "$tier1_file"
+
+    local best_count
+    best_count=$(cut -d, -f2 "$tier1_file" | sort -n | tail -n1)
+    tier2_file=$(mktemp)
+    awk -F, -v c="$best_count" '$2 == c' "$tier1_file" > "$tier2_file"
+
+    local tier2_count
+    tier2_count=$(wc -l < "$tier2_file")
+
+    if [ "$tier2_count" -le 1 ]; then
+        _pick_out=$(head -n1 "$tier2_file")
+    else
+        local tier2_sorted idx
+        tier2_sorted=$(sort -t, -k4,4 "$tier2_file")
+        idx=$(( ${ROUND_ROBIN_COUNTER:-0} % tier2_count ))
+        ROUND_ROBIN_COUNTER=$(( ${ROUND_ROBIN_COUNTER:-0} + 1 ))
+        _pick_out=$(echo "$tier2_sorted" | sed -n "$((idx + 1))p")
+    fi
+
+    rm -f "$tier1_file" "$tier2_file"
+}
+
 # --- Helper: Find best destination disk for a share component ---
 # Uses DISK_FREE (pre-populated by init_disk_state) and ACTIVE_MIN_FREE_KB.
 # Result written to nameref variable passed as $2.
@@ -1835,7 +1890,7 @@ find_best_disk_for_folder() {
     _best_disk_result=""
     if [ -s "$TEMP_CANDIDATES" ]; then
         local TOP_CANDIDATE
-        TOP_CANDIDATE=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$TEMP_CANDIDATES" | head -n 1)
+        pick_best_candidate "$TEMP_CANDIDATES" TOP_CANDIDATE
         _best_disk_result=$(echo "$TOP_CANDIDATE" | cut -d, -f4)
     fi
 
@@ -2277,7 +2332,7 @@ interactive_consolidation() {
         local ic_best=""
         if [ -s "$IC_TEMP" ]; then
             local ic_top
-            ic_top=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$IC_TEMP" | head -n 1)
+            pick_best_candidate "$IC_TEMP" ic_top
             ic_best=$(echo "$ic_top" | cut -d, -f4)
         fi
 
@@ -2599,7 +2654,7 @@ auto_plan_and_execute() {
         local BEST_DEST_DISK=""
         if [ -s "$TEMP_CANDIDATES" ]; then
             local TOP_CANDIDATE
-            TOP_CANDIDATE=$(sort -t, -k1,1n -k2,2nr -k3,3nr "$TEMP_CANDIDATES" | head -n 1)
+            pick_best_candidate "$TEMP_CANDIDATES" TOP_CANDIDATE
             BEST_DEST_DISK=$(echo "$TOP_CANDIDATE" | cut -d, -f4)
             local MAX_FILE_COUNT MAX_FREE_SPACE
             MAX_FILE_COUNT=$(echo "$TOP_CANDIDATE" | cut -d, -f2)
