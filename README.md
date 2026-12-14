@@ -1,8 +1,7 @@
 # Auto-Consolidate-for-Unraid
-This script is used to Fix user share sub-folders that have been spread accross multiple disks to one disk.
+Fixes user share sub-folders that have been spread across multiple disks back onto one disk.
 
-This script was inspired and basedon the original unRAID diskmv script, it is HEAVLY modified from the original
-diskmv script by trinapicot.
+Inspired by and based on the original unRAID `diskmv` script by trinapicot, now heavily modified from it.
 See: https://github.com/trinapicot/unraid-diskmv
 
 
@@ -51,10 +50,11 @@ In an unRAID environment, user shares often become fragmented, with different pa
 
 * **Dual Operation Modes:** Run in **Interactive Mode** for manual control, or **Automatic Mode** for fully optimized consolidation planning.
 * **Fully Automated Cron/Scheduler Support:** Use `-L <path>` (or just a trailing positional path) alongside `-a` to bypass all interactive prompts (Share Selection, Safety Margin, Verbosity), making it perfect for scheduling via the User Scripts plugin or cron.
-* **Intelligent Planning (Auto Mode):** The script scans fragmented folders and selects the optimal destination disk based on a tiered priority system:
-    1.  **Safety Margin:** Must meet a configurable minimum free space (default 200 GB) after the move.
-    2.  **Existing Files:** Prioritizes moving to the disk that **already holds the largest fragment** for that specific folder, reducing I/O and increasing the likelihood of successful spin-down.
-    3.  **Free Space:** Uses available free space as a tie-breaker.
+* **Intelligent Planning (Auto Mode):** The script scans fragmented folders and picks the best destination disk for each one:
+    1.  **Safety Margin filter:** A disk must have at least the configured minimum free space (default 200 GB) left over after the move, or it's not considered at all.
+    2.  **Archive preference** (if configured): an archive disk is preferred for off-air folders and ruled out for active ones — see [Archive Disks](#4-off-air-classification--archive-disks-example) below.
+    3.  **Most files already there:** among what's left, the disk already holding the most files for that folder wins, reducing the amount of data that actually needs to move.
+    4.  **Free space:** used as the final tie-breaker.
 * **Interactive multi-select:** Toggle folders one at a time, or enter a range/list in one go (`1-6`, `1,3,5`, mixed `1-3,6`) instead of a redraw per selection.
 * **Pushover & email reports:** Run `-C` once to configure Pushover push notifications and/or an email recipient. Use `-p` / `-m` on future runs to get a report of every folder moved + destination disk, plus free space before/after, per disk.
 * **Letter filter (New in v4.1.0):** Restrict which folders get listed/planned by first letter with `-n` (e.g. `A-C`, `A,B,D`, mixed `A-C,F`, or `#` for names not starting A-Z) — useful for working through a huge share in batches.
@@ -83,7 +83,7 @@ In an unRAID environment, user shares often become fragmented, with different pa
 
 This script is written in **Bash** and requires standard Linux tools available on the unRAID OS, including:
 
-* **Bash** (v4.0 or higher is recommended)
+* **Bash 4.3+** (the script uses bash namerefs, `local -n`)
 * `find`
 * `du` and `df`
 * `awk`
@@ -214,10 +214,8 @@ Requires Sonarr-style folder names with a TVDB tag, e.g. `Breaking Bad (2008) {t
 ./consld8-auto-v6.sh -a -f /mnt/user/TVSHOWS
 ```
 
-Ended/canceled shows route exclusively to that share's archive disks and get packed down to the configured safety margin; still-airing shows are excluded from them entirely so they keep room to grow on the other disks. Leave archive disks empty for a share in `-C` to disable this feature for it — behavior is then identical to not having it. Within a run, each planned move is projected onto its destination disk immediately, so a batch of off-air folders spreads across *all* archive disks for the share instead of piling onto whichever one looked emptiest at scan start.
+**How it routes:** Ended/canceled shows go to that share's archive disks and pack down to the configured safety margin; still-airing shows are excluded from them entirely so they keep room to grow elsewhere. This also runs in reverse on every scan — an off-air show still sitting on a normal disk gets picked up and moved to archive, and an active show that ends up on an archive disk (revived, or just predating this feature) gets freed back off. In practice this only ever touches the rare misplaced folder, not your whole library. If no archive disk has room, an off-air show falls back to a normal disk instead of being skipped — archive disks are a preference, not a hard requirement. Leave archive disks empty for a share in `-C` to turn this off for it.
 
-Any off-air show already sitting on a normal disk gets picked up and moved onto an archive disk too, not just newly-placed ones. The reverse also happens automatically: if an active show ends up sitting on an archive disk (revived after being archived, or it was just there before you set up the feature), the next scan frees it back onto a normal disk — this runs on every scan, not only when space gets tight, but in practice only ever touches the rare folder that's actually misplaced, not your whole active library.
+**How it stays balanced:** each planned move is projected onto its destination disk as soon as it's picked, so a batch of off-air folders spreads across *all* of a share's archive disks instead of piling onto whichever one looked emptiest at the start. Free space is also re-checked live right before each move actually runs (not just once during planning) — if something else ate the margin in the meantime, that one move is skipped instead of running a disk out of space.
 
-If an off-air show needs to move but no archive disk has room, it falls back to a normal disk instead of being skipped — archive disks are a preference, not a hard requirement.
-
-For extra protection against new/active episodes ever landing on an archive disk in the first place (before this script even gets a chance to notice), you can additionally set unRAID's own **Shares → (your share) → Excluded Disks** to exclude it — this script's archive routing still reaches it directly (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting. With the rebalancing above, this is now a belt-and-suspenders option rather than a requirement.
+**Belt and suspenders:** you can additionally set unRAID's own **Shares → (your share) → Excluded Disks** on an archive disk, so new/active episodes can never land there in the first place, before this script even gets a chance to notice. This script's own archive routing still reaches it directly either way (it writes straight to the physical disk path, not through the share), so the two settings work together rather than conflicting — with the rebalancing above, this is now optional extra protection, not a requirement.
